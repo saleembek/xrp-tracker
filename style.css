@@ -63,7 +63,7 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
 .down { color: var(--down); }
 .flat { color: var(--muted); }
 
-.range { display: flex; gap: 8px; margin: 16px 0 8px; }
+.range { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 8px; }
 .range-btn {
   padding: 6px 14px;
   border-radius: 20px;
@@ -78,10 +78,22 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 12px;
-  height: 200px;
+  height: 230px;
   padding: 8px;
+  display: flex;
+  flex-direction: column;
 }
-.chart svg { width: 100%; height: 100%; display: block; }
+.chart svg { width: 100%; flex: 1; min-height: 0; display: block; }
+.chart-head {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  padding: 2px 4px 6px;
+}
+.chart-head .up, .chart-head .down { font-weight: 700; }
 
 .meta, .note { color: var(--muted); font-size: 0.85rem; }
 .note {
@@ -177,3 +189,61 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
   font-weight: 600;
   cursor: pointer;
 }
+
+/* live indicator */
+.live { font-size: 0.75rem; font-weight: 700; margin-left: 6px; }
+.live.on { color: var(--up); animation: pulse 2s infinite; }
+.live.off { color: var(--muted); }
+@keyframes pulse { 50% { opacity: 0.4; } }
+
+/* price flash on each live trade */
+.flash-up { animation: flashUp 0.8s; }
+.flash-down { animation: flashDown 0.8s; }
+@keyframes flashUp { from { color: var(--up); } }
+@keyframes flashDown { from { color: var(--down); } }
+
+/* change chips: 1H 24H 7D 14D 30D 1Y */
+.changes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+.chip {
+  padding: 6px 4px;
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+.chip span { display: block; font-size: 0.7rem; font-weight: 400; color: var(--muted); }
+.chip.up { background: rgba(46, 160, 67, 0.15); }
+.chip.down { background: rgba(248, 81, 73, 0.15); }
+.chip.flat { background: rgba(139, 148, 158, 0.15); }
+
+/* stats row */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.stat {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+}
+.stat span { display: block; color: var(--muted); font-size: 0.75rem; }
+
+/* news day headers */
+.day {
+  margin: 10px 0 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live.on, .flash-up, .flash-down { animation: none; }
+}
+.chart.loading { opacity: 0.5; }

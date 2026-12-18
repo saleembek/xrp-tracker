@@ -19,18 +19,23 @@
     <!-- PRICE TAB -->
     <section id="price" class="panel active" role="tabpanel">
       <div class="price-card">
-        <div class="label">XRP / USD</div>
+        <div class="label">XRP / USD <span id="live" class="live off">● connecting…</span></div>
         <div id="price-now" class="price">--</div>
-        <div id="price-change" class="change">--</div>
+        <div id="changes" class="changes"></div>
       </div>
 
       <div class="range">
         <button class="range-btn active" data-days="1">24H</button>
         <button class="range-btn" data-days="7">7D</button>
+        <button class="range-btn" data-days="14">14D</button>
+        <button class="range-btn" data-days="30">30D</button>
+        <button class="range-btn" data-days="365">1Y</button>
       </div>
       <div id="chart" class="chart"></div>
 
-      <p class="meta">Updated <span id="updated">--</span> · refreshes every 60s</p>
+      <div id="stats" class="stats"></div>
+
+      <p class="meta">Live price from Coinbase (every trade). Changes and chart from CoinGecko, updated every 60s. Last update <span id="updated">--</span></p>
     </section>
 
     <!-- NEWS TAB -->
@@ -39,6 +44,7 @@
         ▲/▼ = how much XRP moved <b>since the story was published</b>.
         It shows what happened after, not proof the story caused it.
       </p>
+      <p id="news-count" class="meta"></p>
       <div id="news-list" class="news-list">Loading news…</div>
     </section>
   </main>

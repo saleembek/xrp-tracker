@@ -1,4 +1,4 @@
-// XRP Tracker
+// Crypto Tracker (XRP, Bitcoin, Dogecoin, Litecoin, Shiba Inu, Cardano)
 // - Live price: Coinbase WebSocket (every trade, no key)
 // - Charts + compare: Coinbase candles (no key)
 // - % changes + stats: Coinbase too, so every number comes from one source
@@ -35,6 +35,10 @@ const CHANGE_PERIODS = [
   ["1Y", 365, 365 * 86_400],
 ];
 
+const coinInfo = (id) => COINS.find((c) => c.id === id);
+let coin = coinInfo(load("coin", "XRP")) ? load("coin", "XRP") : "XRP"; // coin on Price + News tabs
+const livePrices = {}; // "XRP" -> { price, open24h } from the live feed, for every coin
+
 let currentPrice = null;
 let market = null;      // { stats, series: { days: points } } from Coinbase
 let liveOpen24h = null;
@@ -49,6 +53,11 @@ const $ = (id) => document.getElementById(id);
 function fmtUsd(n, digits = 4) {
   return "$" + n.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
+// Price with sensible digits for any coin: $44,474.12 · $41.20 · $0.7651 · $0.000003180
+function fmtPrice(n) {
+  if (n >= 1) return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return "$" + n.toLocaleString("en-US", { minimumSignificantDigits: 4, maximumSignificantDigits: 4 });
+}
 function fmtCoin(n) {
   // Works for BTC ($44,000) down to SHIB ($0.00000317)
   if (n >= 1000) return "$" + n.toLocaleString("en-US", { maximumFractionDigits: 0 });
@@ -59,7 +68,7 @@ function fmtCoin(n) {
 function fmtBig(n) {
   if (n >= 1e9) return "$" + (n / 1e9).toFixed(2) + "B";
   if (n >= 1e6) return "$" + (n / 1e6).toFixed(2) + "M";
-  return "$" + n.toLocaleString("en-US");
+  return "$" + n.toLocaleString("en-US", { maximumFractionDigits: 0 });
 }
 function trend(pct) {
   if (pct > 0.05) return { cls: "up", arrow: "▲" };
@@ -149,6 +158,8 @@ document.querySelectorAll(".tab").forEach((btn) =>
     document.querySelectorAll(".panel").forEach((p) =>
       p.classList.toggle("active", p.id === btn.dataset.tab)
     );
+    // the coin row applies to Price and News only
+    $("main-picker").hidden = btn.dataset.tab === "compare";
     if (btn.dataset.tab === "compare") loadCompare();
   })
 );
@@ -169,7 +180,7 @@ wireRange("compare-range", (d) => { compareDays = d; loadCompare(); });
 let lastShown = null;
 function showPrice(price) {
   const el = $("price-now");
-  el.textContent = fmtUsd(price);
+  el.textContent = fmtPrice(price);
   if (lastShown !== null && price !== lastShown) {
     el.classList.remove("flash-up", "flash-down");
     void el.offsetWidth;
@@ -205,10 +216,10 @@ function renderStats() {
   if (!market) return;
   const year = (market.series[365] || []).map((p) => p[1]);
   const rows = [
-    ["24h high", fmtUsd(market.stats.high)],
-    ["24h low", fmtUsd(market.stats.low)],
+    ["24h high", fmtPrice(market.stats.high)],
+    ["24h low", fmtPrice(market.stats.low)],
     ["24h volume (Coinbase)", fmtBig(market.stats.volume * (currentPrice || market.stats.last))],
-    ["1-year high", year.length ? fmtUsd(Math.max(...year)) : "--"],
+    ["1-year high", year.length ? fmtPrice(Math.max(...year)) : "--"],
   ];
   $("stats").innerHTML = rows
     .map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`)
@@ -216,15 +227,17 @@ function renderStats() {
 }
 
 async function loadMarket() {
+  const id = coin;
   try {
-    const raw = await getJson(`${CANDLES_URL}/XRP-USD/stats`);
+    const raw = await getJson(`${CANDLES_URL}/${id}-USD/stats`);
     const stats = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, Number(v)]));
     const series = {};
     for (const days of [1, 14, 30, 365]) {
-      try { series[days] = await getCandles("XRP", days); } catch { series[days] = market?.series[days]; }
+      try { series[days] = await getCandles(id, days); } catch { series[days] = market?.series[days]; }
     }
+    if (id !== coin) return; // user switched coin while this was loading
     market = { stats, series };
-    if (!liveConnected) {
+    if (!livePrices[id]) {
       currentPrice = stats.last;
       showPrice(currentPrice);
     }
@@ -252,14 +265,18 @@ function connectLive() {
   try { ws = new WebSocket(LIVE_WS); } catch { setLive(false); return; }
   ws.onopen = () => {
     retryMs = 2000;
-    ws.send(JSON.stringify({ type: "subscribe", product_ids: ["XRP-USD"], channels: ["ticker"] }));
+    const products = COINS.map((c) => `${c.id}-USD`);
+    ws.send(JSON.stringify({ type: "subscribe", product_ids: products, channels: ["ticker"] }));
   };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type !== "ticker" || !msg.price) return;
     if (!liveConnected) setLive(true);
-    currentPrice = Number(msg.price);
-    liveOpen24h = Number(msg.open_24h) || null;
+    const id = msg.product_id.replace("-USD", "");
+    livePrices[id] = { price: Number(msg.price), open24h: Number(msg.open_24h) || null };
+    if (id !== coin) return;
+    currentPrice = livePrices[id].price;
+    liveOpen24h = livePrices[id].open24h;
     showPrice(currentPrice);
     if (Date.now() - lastChangesRender > 1000) {
       lastChangesRender = Date.now();
@@ -268,6 +285,7 @@ function connectLive() {
   };
   ws.onclose = () => {
     setLive(false);
+    for (const k in livePrices) delete livePrices[k]; // stale once disconnected
     setTimeout(connectLive, retryMs);
     retryMs = Math.min(retryMs * 2, 60_000);
   };
@@ -290,7 +308,7 @@ function drawPriceChart(points) {
   const color = pct >= 0 ? "var(--up)" : "var(--down)";
   el.innerHTML = `
     <div class="chart-head">
-      <span>Low ${fmtUsd(min)} · High ${fmtUsd(max)}</span>
+      <span>Low ${fmtPrice(min)} · High ${fmtPrice(max)}</span>
       <span class="${t.cls}">${t.arrow} ${fmtPct(pct)}</span>
     </div>
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
@@ -300,11 +318,11 @@ function drawPriceChart(points) {
 }
 
 async function loadPriceChart() {
-  const days = priceDays;
+  const days = priceDays, id = coin;
   $("chart").classList.add("loading");
   try {
-    const points = await getCandles("XRP", days);
-    if (days === priceDays) drawPriceChart(points);
+    const points = await getCandles(id, days);
+    if (days === priceDays && id === coin) drawPriceChart(points);
   } catch (e) {
     if (days === priceDays) $("chart").innerHTML = `<span class="error">Chart unavailable (${escapeHtml(e.message)}). Retrying next minute.</span>`;
   } finally {
@@ -315,9 +333,13 @@ async function loadPriceChart() {
 // ---------- news ----------
 let history14d = [];
 async function loadHistory() {
-  try { history14d = await getCandles("XRP", 14); } catch { /* keep old */ }
+  const id = coin;
+  try {
+    const pts = await getCandles(id, 14);
+    if (id === coin) history14d = pts;
+  } catch { /* keep old */ }
 }
-// XRP price closest to a time, or null if outside the 14-day history.
+// Selected coin's price closest to a time, or null if outside the 14-day history.
 function priceAt(tsMs) {
   if (!history14d.length || tsMs < history14d[0][0] - 3_600_000) return null;
   let best = history14d[0];
@@ -328,15 +350,15 @@ function priceAt(tsMs) {
 function renderNews() {
   const cutoff = Date.now() - NEWS_DAYS * 86_400_000;
   const items = newsItems
-    .filter((n) => n.published_on * 1000 >= cutoff)
+    .filter((n) => n.published_on * 1000 >= cutoff && (n.coins || ["XRP"]).includes(coin))
     .sort((a, b) => b.published_on - a.published_on);
 
   $("news-count").textContent = items.length
-    ? `${items.length} stories from the last ${NEWS_DAYS} days · news updated ${timeAgo(newsUpdated * 1000)}`
+    ? `${items.length} ${coinInfo(coin).name} ${items.length === 1 ? "story" : "stories"} from the last ${NEWS_DAYS} days · news updated ${timeAgo(newsUpdated * 1000)}`
     : "";
   if (!items.length) {
     $("news-list").textContent = newsUpdated
-      ? "No XRP news in the last 14 days."
+      ? `No ${coinInfo(coin).name} news yet. The news job adds stories every 30 minutes.`
       : "News is being collected for the first time. Check back in a few minutes.";
     return;
   }
@@ -383,19 +405,17 @@ async function loadNews() {
 }
 
 // ---------- compare ----------
-let selected = new Set(load("compare", ["XRP", "BTC"]));
-selected.add("XRP");
+let selected = new Set(load("compare", ["XRP", "BTC"]).filter(coinInfo));
 let compareSeries = []; // [{coin, points:[[t, pct]], last, price}]
 
 function renderPicker() {
   $("coin-picker").innerHTML = COINS.map((c) => {
     const on = selected.has(c.id);
-    const fixed = c.id === "XRP";
-    return `<button class="coin-btn ${on ? "on" : ""}" data-coin="${c.id}" ${fixed ? "disabled" : ""}
+    return `<button class="coin-btn ${on ? "on" : ""}" data-coin="${c.id}"
       style="--c:${c.color}" aria-pressed="${on}">
-      <span class="dot"></span>${c.name}${fixed ? "" : on ? " ✕" : " +"}</button>`;
+      <span class="dot"></span>${c.name}${on ? " ✕" : " +"}</button>`;
   }).join("");
-  document.querySelectorAll(".coin-btn:not([disabled])").forEach((b) =>
+  document.querySelectorAll("#coin-picker .coin-btn").forEach((b) =>
     b.addEventListener("click", () => {
       const id = b.dataset.coin;
       selected.has(id) ? selected.delete(id) : selected.add(id);
@@ -411,6 +431,12 @@ async function loadCompare() {
   const token = ++compareToken;
   const days = compareDays;
   const coins = COINS.filter((c) => selected.has(c.id));
+  if (!coins.length) {
+    compareSeries = [];
+    $("compare-chart").innerHTML = `<span class="meta">Tap one or more coins above to compare them.</span>`;
+    $("compare-legend").innerHTML = "";
+    return;
+  }
   $("compare-chart").classList.add("loading");
   const results = await Promise.all(
     coins.map(async (c) => {
@@ -472,7 +498,7 @@ function drawCompare() {
   }
   const lines = compareSeries.map((s) => {
     const d = s.points.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" ");
-    const w = s.coin.id === "XRP" ? 3 : 2;
+    const w = s.coin.id === coin ? 3 : 2; // your main coin drawn a bit thicker
     return `<path d="${d}" fill="none" stroke="${s.coin.color}" stroke-width="${w}" vector-effect="non-scaling-stroke"/>`;
   }).join("");
 
@@ -532,15 +558,51 @@ function renderLegend(hoverT, failed = []) {
     (failed.length ? `<p class="error">Couldn't load: ${failed.map(escapeHtml).join(", ")}. Try again shortly.</p>` : "");
 }
 
+// ---------- main coin picker (Price + News tabs) ----------
+function renderMainPicker() {
+  $("main-picker").innerHTML = COINS.map((c) =>
+    `<button class="coin-btn ${c.id === coin ? "on" : ""}" data-coin="${c.id}" style="--c:${c.color}"
+      aria-pressed="${c.id === coin}" title="${c.name}"><span class="dot"></span>${c.id}</button>`
+  ).join("");
+  document.querySelectorAll("#main-picker .coin-btn").forEach((b) =>
+    b.addEventListener("click", () => selectCoin(b.dataset.coin))
+  );
+  const name = coinInfo(coin).name;
+  $("coin-label").textContent = `${coin} / USD`;
+  $("news-coin").textContent = name;
+  document.title = `${name} · Crypto Tracker`;
+}
+
+function selectCoin(id) {
+  if (id === coin) return;
+  coin = id;
+  store("coin", id);
+  market = null;
+  history14d = [];
+  lastShown = null;
+  currentPrice = livePrices[id]?.price ?? null;
+  liveOpen24h = livePrices[id]?.open24h ?? null;
+  $("price-now").textContent = currentPrice ? fmtPrice(currentPrice) : "--";
+  $("changes").innerHTML = `<span class="meta">Loading ${escapeHtml(coinInfo(id).name)}…</span>`;
+  $("stats").innerHTML = "";
+  renderMainPicker();
+  renderNews();
+  loadMarket();
+  loadPriceChart();
+  loadHistory().then(renderNews);
+  if ($("compare").classList.contains("active")) drawCompare(); // re-thicken main line
+}
+
 // ---------- start ----------
 async function refreshAll() {
   loadMarket();
   await loadHistory();
   loadPriceChart();
-  loadNews();
+  await loadNews();
   if ($("compare").classList.contains("active")) loadCompare();
 }
 
+renderMainPicker();
 renderPicker();
 connectLive();
 refreshAll();

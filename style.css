@@ -297,3 +297,21 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
 .legend-name { font-weight: 600; }
 .legend-price { color: var(--muted); font-size: 0.9rem; }
 .legend-pct { font-weight: 700; text-align: right; }
+
+/* main coin row in the header: 6 equal buttons, always one line */
+.coin-row {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  padding: 8px 0 10px;
+}
+.coin-row .coin-btn {
+  justify-content: center;
+  min-height: 36px;
+  padding: 4px 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border-radius: 8px;
+}
+.coin-row .dot { display: none; }
+.coin-row[hidden] { display: none; }

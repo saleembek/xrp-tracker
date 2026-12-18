@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XRP Tracker</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>XRP Tracker</h1>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" role="tab" aria-selected="true" data-tab="price">Price</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="news">News</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- PRICE TAB -->
+    <section id="price" class="panel active" role="tabpanel">
+      <div class="price-card">
+        <div class="label">XRP / USD</div>
+        <div id="price-now" class="price">--</div>
+        <div id="price-change" class="change">--</div>
+      </div>
+
+      <div class="range">
+        <button class="range-btn active" data-days="1">24H</button>
+        <button class="range-btn" data-days="7">7D</button>
+      </div>
+      <div id="chart" class="chart"></div>
+
+      <p class="meta">Updated <span id="updated">--</span> · refreshes every 60s</p>
+    </section>
+
+    <!-- NEWS TAB -->
+    <section id="news" class="panel" role="tabpanel">
+      <p class="note">
+        ▲/▼ = how much XRP moved <b>since the story was published</b>.
+        It shows what happened after, not proof the story caused it.
+      </p>
+      <div id="news-list" class="news-list">Loading news…</div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

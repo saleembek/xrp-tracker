@@ -12,6 +12,7 @@
     <nav class="tabs" role="tablist">
       <button class="tab active" role="tab" aria-selected="true" data-tab="price">Price</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="news">News</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="compare">Compare</button>
     </nav>
   </header>
 
@@ -24,7 +25,7 @@
         <div id="changes" class="changes"></div>
       </div>
 
-      <div class="range">
+      <div class="range" id="price-range">
         <button class="range-btn active" data-days="1">24H</button>
         <button class="range-btn" data-days="7">7D</button>
         <button class="range-btn" data-days="14">14D</button>
@@ -35,17 +36,35 @@
 
       <div id="stats" class="stats"></div>
 
-      <p class="meta">Live price from Coinbase (every trade). Changes and chart from CoinGecko, updated every 60s. Last update <span id="updated">--</span></p>
+      <p class="meta">Live price and charts from Coinbase. % changes from CoinGecko, every 60s. Last update <span id="updated">--</span></p>
     </section>
 
     <!-- NEWS TAB -->
     <section id="news" class="panel" role="tabpanel">
       <p class="note">
-        ▲/▼ = how much XRP moved <b>since the story was published</b>.
-        It shows what happened after, not proof the story caused it.
+        Tap a story to read it. ▲/▼ = how much XRP moved <b>since it was published</b>,
+        not proof the story caused it.
       </p>
       <p id="news-count" class="meta"></p>
       <div id="news-list" class="news-list">Loading news…</div>
+    </section>
+
+    <!-- COMPARE TAB -->
+    <section id="compare" class="panel" role="tabpanel">
+      <p class="meta">Tap coins to add or remove them. Lines show % change from the start of the range, so coins with very different prices can share one chart.</p>
+      <div id="coin-picker" class="coin-picker"></div>
+
+      <div class="range" id="compare-range">
+        <button class="range-btn" data-days="1">24H</button>
+        <button class="range-btn active" data-days="7">7D</button>
+        <button class="range-btn" data-days="14">14D</button>
+        <button class="range-btn" data-days="30">30D</button>
+        <button class="range-btn" data-days="365">1Y</button>
+      </div>
+
+      <div id="compare-chart" class="chart compare-chart"></div>
+      <div id="compare-legend" class="legend"></div>
+      <p class="meta">Tap or drag on the chart to see each coin at that moment.</p>
     </section>
   </main>
 

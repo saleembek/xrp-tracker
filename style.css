@@ -247,3 +247,53 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
   .live.on, .flash-up, .flash-down { animation: none; }
 }
 .chart.loading { opacity: 0.5; }
+
+/* tabs: three across */
+.tab { font-weight: 600; }
+
+/* news cards read as buttons */
+.news-btn { position: relative; min-height: 64px; }
+.news-btn:active { transform: scale(0.99); background: #1c2330; }
+.chev { color: var(--muted); font-size: 1.6rem; line-height: 1; flex-shrink: 0; }
+
+/* compare tab */
+.coin-picker { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+.coin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 14px;
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted);
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+.coin-btn .dot { background: var(--c); }
+.coin-btn.on { color: var(--text); border-color: var(--c); background: color-mix(in srgb, var(--c) 15%, var(--card)); }
+.coin-btn[disabled] { cursor: default; opacity: 1; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+
+.compare-chart { height: 300px; }
+.compare-chart svg { touch-action: pan-y; cursor: crosshair; }
+.compare-chart .grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.compare-chart .zero { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.compare-chart .axis { fill: var(--muted); font-size: 13px; }
+.compare-chart .cursor { stroke: var(--text); stroke-width: 1; opacity: 0.6; }
+
+.legend { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.legend-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto 96px;
+  align-items: center;
+  gap: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.legend-name { font-weight: 600; }
+.legend-price { color: var(--muted); font-size: 0.9rem; }
+.legend-pct { font-weight: 700; text-align: right; }

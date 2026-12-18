@@ -1,12 +1,9 @@
 // XRP Tracker
 // - Live price: Coinbase WebSocket (every trade, no key)
 // - Charts + compare: Coinbase candles (no key)
-// - % changes + stats: CoinGecko (no key)
+// - % changes + stats: Coinbase too, so every number comes from one source
 // - News: news.json in this repo, refreshed every 30 min by a GitHub Action (no key)
 
-const MARKET_URL =
-  "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=ripple" +
-  "&price_change_percentage=1h,24h,7d,14d,30d,1y";
 const CANDLES_URL = "https://api.exchange.coinbase.com/products";
 const LIVE_WS = "wss://ws-feed.exchange.coinbase.com";
 const NEWS_FILE = "news.json";
@@ -28,17 +25,18 @@ const COINS = [
   { id: "ADA", name: "Cardano", color: "#3dd6c6" },
 ];
 
+// [label, which candle range to look in, how far back in seconds]
 const CHANGE_PERIODS = [
-  ["1H", "price_change_percentage_1h_in_currency"],
-  ["24H", "price_change_percentage_24h_in_currency"],
-  ["7D", "price_change_percentage_7d_in_currency"],
-  ["14D", "price_change_percentage_14d_in_currency"],
-  ["30D", "price_change_percentage_30d_in_currency"],
-  ["1Y", "price_change_percentage_1y_in_currency"],
+  ["1H", 1, 3_600],
+  ["24H", 1, 86_400],
+  ["7D", 14, 7 * 86_400],
+  ["14D", 14, 14 * 86_400],
+  ["30D", 30, 30 * 86_400],
+  ["1Y", 365, 365 * 86_400],
 ];
 
 let currentPrice = null;
-let market = null;
+let market = null;      // { stats, series: { days: points } } from Coinbase
 let liveOpen24h = null;
 let priceDays = 1;
 let compareDays = 7;
@@ -180,14 +178,24 @@ function showPrice(price) {
   lastShown = price;
 }
 
+// Close price nearest a time, or null if the series doesn't reach back that far.
+function closeAt(points, tsMs, days) {
+  if (!points || !points.length) return null;
+  if (tsMs < points[0][0] - GRANULARITY[days] * 1000) return null;
+  let best = points[0];
+  for (const p of points) if (Math.abs(p[0] - tsMs) < Math.abs(best[0] - tsMs)) best = p;
+  return best[1];
+}
+
 function renderChanges() {
-  if (!market) return;
-  $("changes").innerHTML = CHANGE_PERIODS.map(([label, field]) => {
-    let pct = market[field];
-    if (label === "24H" && liveOpen24h && currentPrice) {
-      pct = ((currentPrice - liveOpen24h) / liveOpen24h) * 100;
-    }
-    if (pct == null) return "";
+  if (!market || !currentPrice) return;
+  $("changes").innerHTML = CHANGE_PERIODS.map(([label, days, back]) => {
+    // 24H uses Coinbase's own 24h open, same as the Coinbase app
+    const then = label === "24H"
+      ? liveOpen24h || market.stats.open
+      : closeAt(market.series[days], Date.now() - back * 1000, days);
+    if (!then) return "";
+    const pct = ((currentPrice - then) / then) * 100;
     const t = trend(pct);
     return `<div class="chip ${t.cls}"><span>${label}</span>${t.arrow} ${fmtPct(pct)}</div>`;
   }).join("");
@@ -195,11 +203,12 @@ function renderChanges() {
 
 function renderStats() {
   if (!market) return;
+  const year = (market.series[365] || []).map((p) => p[1]);
   const rows = [
-    ["24h high", fmtUsd(market.high_24h)],
-    ["24h low", fmtUsd(market.low_24h)],
-    ["24h volume", fmtBig(market.total_volume)],
-    ["Market cap", fmtBig(market.market_cap)],
+    ["24h high", fmtUsd(market.stats.high)],
+    ["24h low", fmtUsd(market.stats.low)],
+    ["24h volume (Coinbase)", fmtBig(market.stats.volume * (currentPrice || market.stats.last))],
+    ["1-year high", year.length ? fmtUsd(Math.max(...year)) : "--"],
   ];
   $("stats").innerHTML = rows
     .map(([k, v]) => `<div class="stat"><span>${k}</span><b>${v}</b></div>`)
@@ -208,17 +217,22 @@ function renderStats() {
 
 async function loadMarket() {
   try {
-    const data = await getJson(MARKET_URL);
-    market = data[0];
+    const raw = await getJson(`${CANDLES_URL}/XRP-USD/stats`);
+    const stats = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, Number(v)]));
+    const series = {};
+    for (const days of [1, 14, 30, 365]) {
+      try { series[days] = await getCandles("XRP", days); } catch { series[days] = market?.series[days]; }
+    }
+    market = { stats, series };
     if (!liveConnected) {
-      currentPrice = market.current_price;
+      currentPrice = stats.last;
       showPrice(currentPrice);
     }
     renderChanges();
     renderStats();
     $("updated").textContent = new Date().toLocaleTimeString();
   } catch {
-    if (!market) $("changes").innerHTML = `<span class="meta">% changes loading… (price service busy)</span>`;
+    if (!market) $("changes").innerHTML = `<span class="meta">% changes loading… retrying next minute</span>`;
   }
 }
 

@@ -173,6 +173,34 @@ function cbPump() {
 const cache = new Map(); // "XRP:7d" -> { at, points }
 
 // Returns [[timeMs, price], ...] oldest first, covering the range.
+// Where Coinbase has no daily prices (before a coin was listed there, or while trading was paused),
+// borrow them from another big exchange. Both are public, keyless and allow browser requests.
+const FILL = {
+  BTC: { src: "Bitstamp", pair: "btcusd", from: Date.UTC(2011, 7, 18) },
+  XRP: { src: "Bitstamp", pair: "xrpusd", from: Date.UTC(2016, 11, 16) },
+  DOGE: { src: "Binance", pair: "DOGEUSDT", from: Date.UTC(2019, 6, 5) },
+  ADA: { src: "Binance", pair: "ADAUSDT", from: Date.UTC(2018, 3, 17) },
+  SHIB: { src: "Binance", pair: "SHIBUSDT", from: Date.UTC(2021, 4, 10) },
+};
+const DAY = 86_400_000;
+async function fillDaily(f, a, b) {
+  const out = [];
+  const getJson2 = (u) => getJson(u).catch(() => new Promise((ok) => setTimeout(ok, 800)).then(() => getJson(u)));
+  for (let from = Math.max(a, f.from); from < b; from += 1000 * DAY) {
+    const to = Math.min(from + 1000 * DAY, b);
+    if (f.src === "Bitstamp") {
+      const d = await getJson2(`https://www.bitstamp.net/api/v2/ohlc/${f.pair}/?step=86400&limit=1000` +
+        `&start=${Math.floor(from / 1000)}&end=${Math.floor(to / 1000)}`);
+      for (const c of d?.data?.ohlc || []) if (+c.volume > 0) out.push([c.timestamp * 1000, +c.close]);
+    } else {
+      const d = await getJson2(`https://data-api.binance.vision/api/v3/klines?symbol=${f.pair}&interval=1d` +
+        `&startTime=${from}&endTime=${to}&limit=1000`);
+      for (const k of d || []) if (+k[5] > 0) out.push([k[0], +k[4]]);
+    }
+  }
+  return out.filter((q) => q[0] >= a && q[0] < b);
+}
+
 async function getSeries(coinId, key) {
   const r = range(key);
   const id = `${coinId}:${key}`;
@@ -228,6 +256,27 @@ async function getSeries(coinId, key) {
       }
     }
     points.pauses = pauses;
+    points.fills = [];
+    const f = FILL[coinId];
+    if (f && r.gran === 86_400) {
+      // holes to fill: before the first Coinbase price, and each pause
+      const holes = [];
+      const from = key === "all" ? f.from : startMs;
+      for (const pz of pauses) holes.push([Math.max(pz[0], from), pz[1], "paused"]);
+      const first = points.length ? points[0][0] : endMs;
+      const head = Math.min(first, ...holes.map((hl) => hl[0])); // a pause at the start already covers it
+      if (head - from > 2 * DAY) holes.push([from, head, "listed"]);
+      const got = await Promise.allSettled(holes.map(([a, b]) => fillDaily(f, a, b)));
+      got.forEach((g, i) => {
+        if (g.status !== "fulfilled" || !g.value.length) return; // keep that stretch as a gap
+        const [a, b, why] = holes[i];
+        points.push(...g.value);
+        points.fills.push({ a: g.value[0][0], b: g.value.at(-1)[0] + DAY, src: f.src, why });
+        points.pauses = points.pauses.filter((pz) => !(pz[0] < b && pz[1] > a)); // pause now has prices
+      });
+      points.sort((x, y) => x[0] - y[0]);
+      points.fills.sort((x, y) => x.a - y.a);
+    }
   }
   cache.set(id, { at: Date.now(), points });
   return points;
@@ -625,7 +674,8 @@ class Chart {
     this.frame = requestAnimationFrame(() => { this.frame = null; this.draw(); });
   }
 
-  set(series, span, { message = "", note = "", key = "", pauses = [], gapMs = 0 } = {}) {
+  set(series, span, { message = "", note = "", key = "", pauses = [], gapMs = 0, fills = [] } = {}) {
+    this.fills = fills; // [{ a, b, src }]: stretches priced from another exchange
     this.series = series.filter((s) => s.points.length);
     this.pauses = pauses;  // [[fromMs, toMs]] with no trading: shaded, line broken
     this.gapMs = gapMs;    // break a line where points are further apart than this
@@ -708,6 +758,12 @@ class Chart {
 
     // everything below is clipped to the plot area (zoomed lines run past the edges)
     out += `<clipPath id="${this.uid}"><rect x="${padL}" y="0" width="${plotW}" height="${h - padB}"/></clipPath><g clip-path="url(#${this.uid})">`;
+    for (const f of this.fills || []) {
+      const xa = Math.max(padL, x(f.a)), xb = Math.min(w - padR, x(f.b));
+      if (xb - xa < 2) continue;
+      out += `<rect x="${xa}" y="${padT}" width="${xb - xa}" height="${h - padT - padB}" class="fill-band"/>`;
+      if (xb - xa > 60) out += `<text x="${xa + 4}" y="${h - padB - 6}" class="pause-label">${f.src} prices</text>`;
+    }
     for (const [a, b] of this.pauses) {
       if (b < t0 || a > t1) continue;
       const xa = Math.max(padL, x(a)), xb = Math.min(w - padR, x(b));
@@ -1019,9 +1075,13 @@ async function loadPriceChart() {
       const first = pauses.length ? Math.min(points[0][0], pauses[0][0]) : points[0][0];
       if (key === "all") {
         span = (Date.now() - first) / 1000;
-        notes.push(`All of ${name}'s Coinbase history, since ${fmtDate(first)}`);
+        notes.push(`All of ${name}'s history, since ${fmtDate(first)}`);
       } else if (r.gran >= 86_400 && first > Date.now() - r.span * 1000 * 0.95) {
-        notes.push(`Coinbase data for ${name} starts ${fmtDate(first)}`); // coin is younger than the range
+        notes.push(`${name} price data starts ${fmtDate(first)}`); // coin is younger than the range
+      }
+      for (const f of pts.fills || []) {
+        notes.push(`${fmtDate(f.a)} – ${fmtDate(f.b - 86_400_000)}: ${f.src} prices (${
+          f.why === "paused" ? `Coinbase had paused ${name}` : `before Coinbase listed ${name}`})`);
       }
       for (const [a, b] of pauses) {
         // a pause that began before this range: only its end date is meaningful here
@@ -1034,7 +1094,7 @@ async function loadPriceChart() {
     priceChart.set([{ name, color: "#2ea043", points }], span, {
       message: key === "1m" ? "No trades yet in this minute" : "No data",
       note: notes.join(" · "), key: `${id}:${key}`,
-      pauses, gapMs: r.gran >= 21_600 ? 7 * 86_400_000 : 0,
+      pauses, gapMs: r.gran >= 21_600 ? 7 * 86_400_000 : 0, fills: pts.fills || [],
     });
   } catch (e) {
     if (key === priceRange && id === coin) {
@@ -1272,10 +1332,12 @@ async function loadCompare() {
     if (trimmed) {
       const late = ok[who];
       const resumed = (late.pts.pauses || []).some(([a, b]) => Math.abs(b - start) < 3 * 86_400_000) && late.pts[0][0] < start - 86_400_000;
-      note = `Starts ${fmtDate(start)}, when ${late.c.name} ${resumed ? "trading resumed" : "was listed"} on Coinbase, so all lines start together`;
+      note = `Starts ${fmtDate(start)}, when ${late.c.name} ${resumed ? "trading resumed on Coinbase" : "price data begins"}, so all lines start together`;
     } else if (key === "all") {
-      note = `All Coinbase history, since ${fmtDate(start)}`;
+      note = `All history, since ${fmtDate(start)}`;
     }
+    const srcs = [...new Set(ok.flatMap((o) => (o.pts.fills || []).filter((f) => f.b > start).map((f) => `${o.c.name} from ${f.src}`)))];
+    if (srcs.length) note += `${note ? " · " : ""}Before Coinbase: ${srcs.join(", ")}`;
   }
   compareChart.set(series, span, { message: "No data yet. Retrying…", note, key, gapMs: r.gran >= 21_600 ? 7 * 86_400_000 : 0 });
 }

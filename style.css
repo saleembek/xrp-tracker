@@ -475,3 +475,4 @@ body.no-scroll { overflow: hidden; }
 .hint.outlook.down { border-color: var(--down); background: rgba(248, 81, 73, 0.08); }
 .hint.outlook b { font-size: 1rem; }
 .hint.outlook ul { margin: 6px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 0.8rem; line-height: 1.45; }
+.plot .fill-band { fill: rgba(88, 166, 255, 0.06); }

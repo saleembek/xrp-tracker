@@ -178,14 +178,187 @@ async function getSeries(coinId, key) {
   return points;
 }
 
+// ---------- chart reading: Fibonacci + classic signals ----------
+const FIB_RATIOS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+const tools = Object.assign({ fib: true, sig: true }, load("tools", {})); // switches, shared by all charts
+const charts = [];
+
+function sma(ys, n) {
+  const out = [];
+  let sum = 0;
+  for (let i = 0; i < ys.length; i++) {
+    sum += ys[i];
+    if (i >= n) sum -= ys[i - n];
+    out.push(i >= n - 1 ? sum / n : null);
+  }
+  return out;
+}
+// Relative Strength Index (Wilder), 0..100
+function rsi(ys, n = 14) {
+  if (ys.length <= n + 1) return null;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= n; i++) {
+    const d = ys[i] - ys[i - 1];
+    d > 0 ? (gain += d) : (loss -= d);
+  }
+  gain /= n; loss /= n;
+  for (let i = n + 1; i < ys.length; i++) {
+    const d = ys[i] - ys[i - 1];
+    gain = (gain * (n - 1) + Math.max(d, 0)) / n;
+    loss = (loss * (n - 1) + Math.max(-d, 0)) / n;
+  }
+  return loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+}
+// ZigZag: swing highs/lows where price reversed by at least `th`
+function zigzag(ys, th) {
+  const piv = [];
+  let dir = 0, ext = 0, minI = 0, maxI = 0;
+  for (let i = 1; i < ys.length; i++) {
+    if (dir === 0) {
+      if (ys[i] > ys[maxI]) maxI = i;
+      if (ys[i] < ys[minI]) minI = i;
+      if (ys[maxI] - ys[minI] >= th) {
+        if (minI < maxI) { piv.push({ i: minI, type: "L" }); dir = 1; ext = maxI; }
+        else { piv.push({ i: maxI, type: "H" }); dir = -1; ext = minI; }
+      }
+    } else if (dir === 1) {
+      if (ys[i] >= ys[ext]) ext = i;
+      else if (ys[ext] - ys[i] >= th) { piv.push({ i: ext, type: "H" }); dir = -1; ext = i; }
+    } else {
+      if (ys[i] <= ys[ext]) ext = i;
+      else if (ys[i] - ys[ext] >= th) { piv.push({ i: ext, type: "L" }); dir = 1; ext = i; }
+    }
+  }
+  // the move still in progress: its extreme so far counts for the trend, not for patterns
+  if (dir !== 0 && ext !== piv.at(-1)?.i) piv.push({ i: ext, type: dir === 1 ? "H" : "L", live: true });
+  return piv;
+}
+
+// points: [[t, y, price]]. Returns everything the chart draws and the hints explain.
+function analyze(points) {
+  const ys = points.map((p) => p[1]), n = ys.length;
+  let hiI = 0, loI = 0;
+  ys.forEach((v, i) => { if (v > ys[hiI]) hiI = i; if (v < ys[loI]) loI = i; });
+  const hi = ys[hiI], lo = ys[loI], rng = hi - lo || 1e-12;
+
+  // Fibonacci retracement of the move on screen: up-move measured down from the high, down-move up from the low
+  const up = loI < hiI;
+  const fib = FIB_RATIOS.map((r) => ({ r, y: up ? hi - r * rng : lo + r * rng }));
+
+  const allPiv = zigzag(ys, rng * 0.18); // a swing must reverse 18% of the range on screen
+  const piv = allPiv.filter((p) => !p.live); // confirmed swing points only
+  const patterns = [];
+  const tol = rng * 0.06, depth = rng * 0.2;
+  for (let j = 0; j + 2 < piv.length; j++) {
+    const [a, m, b] = [piv[j], piv[j + 1], piv[j + 2]];
+    if (a.type === "H" && Math.abs(ys[a.i] - ys[b.i]) <= tol && Math.min(ys[a.i], ys[b.i]) - ys[m.i] >= depth) {
+      patterns.push({ type: "top", a: a.i, b: b.i, mid: m.i });
+    }
+    if (a.type === "L" && Math.abs(ys[a.i] - ys[b.i]) <= tol && ys[m.i] - Math.max(ys[a.i], ys[b.i]) >= depth) {
+      patterns.push({ type: "bottom", a: a.i, b: b.i, mid: m.i });
+    }
+  }
+
+  const highs = allPiv.filter((p) => p.type === "H").slice(-2);
+  const lows = allPiv.filter((p) => p.type === "L").slice(-2);
+  let trend = "sideways";
+  if (highs.length === 2 && lows.length === 2) {
+    const hh = ys[highs[1].i] > ys[highs[0].i], hl = ys[lows[1].i] > ys[lows[0].i];
+    if (hh && hl) trend = "up";
+    else if (!hh && !hl) trend = "down";
+  } else {
+    // too few swings: a steady climb or slide still counts as a trend
+    const net = ys[n - 1] - ys[0];
+    if (net >= rng * 0.6) trend = "up";
+    else if (net <= -rng * 0.6) trend = "down";
+  }
+
+  let fast = null, slow = null;
+  const crosses = [];
+  if (n >= 40) {
+    fast = sma(ys, 9); slow = sma(ys, 21);
+    for (let i = 21; i < n; i++) {
+      const before = fast[i - 1] - slow[i - 1], now = fast[i] - slow[i];
+      if (before <= 0 && now > 0) crosses.push({ i, type: "bull" });
+      if (before >= 0 && now < 0) crosses.push({ i, type: "bear" });
+    }
+  }
+
+  return { ys, hi, lo, hiI, loI, rng, up, fib, piv, patterns: patterns.slice(-2), trend, fast, slow,
+    crosses: crosses.slice(-2), rsi: rsi(ys) };
+}
+
+// Plain-English hints for what was found. toPrice turns a chart value into a price.
+function buildHints(a, points, toPrice, span, coinName) {
+  const P = (i) => fmtPrice(points[i][2]);
+  const T = (i) => fmtTick(points[i][0], span);
+  const last = a.ys.length - 1, lastY = a.ys[last];
+  const hints = [];
+
+  if (tools.sig) {
+    hints.push(a.trend === "up"
+      ? { icon: "↗", cls: "up", title: "Uptrend", text: "Higher highs and higher lows on this time frame: buyers are in control." }
+      : a.trend === "down"
+        ? { icon: "↘", cls: "down", title: "Downtrend", text: "Lower highs and lower lows on this time frame: sellers are in control." }
+        : { icon: "↔", cls: "flat", title: "Sideways", text: `No clear direction. ${coinName} is moving between ${fmtPrice(toPrice(a.lo))} and ${fmtPrice(toPrice(a.hi))}.` });
+  }
+
+  if (tools.fib) {
+    const near = a.fib.filter((l) => l.r > 0 && l.r < 1)
+      .map((l) => ({ ...l, d: Math.abs(l.y - lastY) }))
+      .sort((x, y) => x.d - y.d)[0];
+    if (near && near.d <= a.rng * 0.04) {
+      hints.push({ icon: "φ", cls: "fib", t: points[last][0],
+        title: `At the ${+(near.r * 100).toFixed(1)}% Fibonacci level (${fmtPrice(toPrice(near.y))})`,
+        text: "Traders watch the 38.2%, 50% and 61.8% levels for a bounce or a break. A clean break often runs to the next level." });
+    } else {
+      hints.push({ icon: "φ", cls: "fib", title: "Fibonacci levels drawn",
+        text: `From the ${a.up ? "low to the high" : "high to the low"} on screen. The shaded 50–61.8% band is the "golden zone" many traders watch.` });
+    }
+  }
+
+  if (tools.sig) {
+    for (const p of a.patterns) {
+      const top = p.type === "top";
+      hints.push({ icon: top ? "M" : "W", cls: top ? "down" : "up", t: points[p.b][0],
+        title: top ? `Double top near ${P(p.b)}` : `Double bottom near ${P(p.b)}`,
+        text: top
+          ? `Price hit about the same high twice (${T(p.a)} and ${T(p.b)}) and fell back both times. That level is resistance. Traders see a turn down if price breaks below ${P(p.mid)}.`
+          : `Price hit about the same low twice (${T(p.a)} and ${T(p.b)}) and bounced both times. That level is support. Traders see a turn up if price breaks above ${P(p.mid)}.` });
+      const lvl = (a.ys[p.a] + a.ys[p.b]) / 2;
+      if (Math.abs(lastY - lvl) <= a.rng * 0.05) {
+        hints.push({ icon: "!", cls: top ? "down" : "up", t: points[last][0],
+          title: top ? "Testing resistance now" : "Testing support now",
+          text: `Price is back at the ${top ? "double-top high" : "double-bottom low"}. A third touch that holds makes the level stronger; a break through it is a strong move.` });
+      }
+    }
+    for (const c of a.crosses) {
+      const bull = c.type === "bull";
+      hints.push({ icon: "✕", cls: bull ? "up" : "down", t: points[c.i][0],
+        title: `${bull ? "Bullish" : "Bearish"} moving-average cross at ${T(c.i)}`,
+        text: `The fast average (9) crossed ${bull ? "above" : "below"} the slow average (21): short-term momentum turned ${bull ? "up" : "down"}.` });
+    }
+    if (a.rsi != null) {
+      const r = Math.round(a.rsi);
+      hints.push(r >= 70
+        ? { icon: "RSI", cls: "down", title: `RSI ${r}: overbought`, text: "Price rose fast. Overbought moves often pause or pull back, but strong trends can stay overbought." }
+        : r <= 30
+          ? { icon: "RSI", cls: "up", title: `RSI ${r}: oversold`, text: "Price fell fast. Oversold moves often bounce, but weak trends can stay oversold." }
+          : { icon: "RSI", cls: "flat", title: `RSI ${r}: neutral`, text: "Momentum is neither stretched up (70+) nor down (30−)." });
+    }
+  }
+  return hints;
+}
+
 // ---------- chart component (used by every chart) ----------
 // series: [{ name, color, width, points: [[timeMs, y, price]] }]
 // kind "price": y is the price, one coin, shaded.  kind "pct": y is % change, many coins.
 class Chart {
-  constructor(el, kind, onHover) {
+  constructor(el, kind, { onHover, focus } = {}) {
     this.el = el;
     this.kind = kind;
     this.onHover = onHover || (() => {});
+    this.focus = focus || ((series) => series[0]); // which line gets Fibonacci + signals
     this.series = [];
     this.span = 86_400;
     this.hoverT = null;
@@ -203,6 +376,29 @@ class Chart {
     this.msg = el.querySelector(".plot-msg");
 
     el.querySelector(".expand").addEventListener("click", () => toggleBig(this.card));
+
+    // Fibonacci / Signals switches above the chart, hint list below it
+    this.toolsEl = document.createElement("div");
+    this.toolsEl.className = "tools";
+    this.card.insertBefore(this.toolsEl, el);
+    this.hintsEl = document.createElement("div");
+    this.hintsEl.className = "hints";
+    this.card.appendChild(this.hintsEl);
+    this.toolsEl.addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-tool]");
+      if (!b) return;
+      tools[b.dataset.tool] = !tools[b.dataset.tool];
+      store("tools", tools);
+      charts.forEach((c) => c.draw());
+    });
+    this.hintsEl.addEventListener("click", (ev) => {
+      const h = ev.target.closest("[data-t]");
+      if (!h) return;
+      this.hoverT = Number(h.dataset.t);
+      this.draw();
+      this.plot.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+    charts.push(this);
     new ResizeObserver(() => this.draw()).observe(this.plot);
 
     const pick = (ev) => {
@@ -231,7 +427,11 @@ class Chart {
     const w = this.plot.clientWidth, h = this.plot.clientHeight;
     const all = this.series.flatMap((s) => s.points);
     this.msg.textContent = all.length ? "" : this.message || "Loading…";
-    if (!w || !h || !all.length) { this.svg.innerHTML = ""; this.tip.hidden = true; this.geom = null; this.head("", ""); return; }
+    if (!w || !h || !all.length) {
+      this.svg.innerHTML = ""; this.tip.hidden = true; this.geom = null; this.head("", "");
+      this.renderHints([], null);
+      return;
+    }
 
     const ys = all.map((p) => p[1]);
     let min = Math.min(...ys), max = Math.max(...ys);
@@ -272,6 +472,47 @@ class Chart {
       out += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width || 2}" stroke-linejoin="round"/>`;
       if (s.points.length === 1) out += `<circle cx="${x(s.points[0][0])}" cy="${y(s.points[0][1])}" r="3" fill="${s.color}"/>`;
     }
+
+    // Fibonacci + signals on the focus line
+    let hints = [];
+    const fs = this.focus(this.series);
+    if (fs && fs.points.length >= 5 && (tools.fib || tools.sig)) {
+      const a = analyze(fs.points);
+      const toPrice = (v) => (this.kind === "price" ? v : fs.base * (1 + v / 100));
+      const X = (i) => x(fs.points[i][0]), Y = (i) => y(a.ys[i]);
+      if (tools.fib) {
+        const z = a.fib.filter((l) => l.r === 0.5 || l.r === 0.618).map((l) => y(l.y));
+        out += `<rect x="${padL}" width="${w - padL - padR}" y="${Math.min(...z)}" height="${Math.abs(z[0] - z[1])}" class="fib-zone"/>`;
+        for (const l of a.fib) {
+          out += `<line x1="${padL}" x2="${w - padR}" y1="${y(l.y)}" y2="${y(l.y)}" class="fib"/>` +
+            `<text x="${padL + 4}" y="${y(l.y) - 3}" class="fib-label">${+(l.r * 100).toFixed(1)}% ${fmtPrice(toPrice(l.y))}</text>`;
+        }
+      }
+      if (tools.sig) {
+        if (a.fast) {
+          for (const [ma, cls] of [[a.fast, "ma-fast"], [a.slow, "ma-slow"]]) {
+            const d = ma.map((v, i) => (v == null ? "" : `${ma[i - 1] == null ? "M" : "L"}${X(i).toFixed(1)},${y(v).toFixed(1)}`)).join("");
+            out += `<path d="${d}" class="${cls}"/>`;
+          }
+          for (const c of a.crosses) {
+            out += `<circle cx="${X(c.i)}" cy="${y(a.fast[c.i])}" r="6" class="cross ${c.type}"/>`;
+          }
+        }
+        for (const p of a.piv) {
+          const px = X(p.i), py = Y(p.i);
+          out += p.type === "H"
+            ? `<path d="M${px - 5},${py - 13}L${px + 5},${py - 13}L${px},${py - 6}Z" class="piv-h"/>`
+            : `<path d="M${px - 5},${py + 13}L${px + 5},${py + 13}L${px},${py + 6}Z" class="piv-l"/>`;
+        }
+        for (const p of a.patterns) {
+          const top = p.type === "top", lvl = (a.ys[p.a] + a.ys[p.b]) / 2;
+          out += `<line x1="${X(p.a)}" x2="${w - padR}" y1="${y(lvl)}" y2="${y(lvl)}" class="${top ? "res" : "sup"}"/>` +
+            `<text x="${(X(p.a) + X(p.b)) / 2}" y="${top ? Math.max(12, y(lvl) - 18) : Math.min(h - padB - 4, y(lvl) + 28)}" text-anchor="middle" class="pat ${top ? "down" : "up"}">${top ? "M double top" : "W double bottom"}</text>`;
+        }
+      }
+      hints = buildHints(a, fs.points, toPrice, this.span, fs.name);
+    }
+    this.renderHints(hints, fs);
 
     // tapped / hovered point: dot on each line + box with price and time
     if (this.hoverT != null) {
@@ -327,6 +568,20 @@ class Chart {
     }
   }
 
+  renderHints(hints, fs) {
+    this.toolsEl.innerHTML =
+      `<button data-tool="fib" class="tool ${tools.fib ? "on" : ""}" aria-pressed="${tools.fib}">φ Fibonacci</button>` +
+      `<button data-tool="sig" class="tool ${tools.sig ? "on" : ""}" aria-pressed="${tools.sig}">▲▼ Signals</button>` +
+      (fs && this.kind === "pct" && (tools.fib || tools.sig) ? `<span class="tools-for">on ${escapeHtml(fs.name)}</span>` : "");
+    if (!hints.length) { this.hintsEl.innerHTML = ""; return; }
+    this.hintsEl.innerHTML = hints.map((h) =>
+      `<div class="hint ${h.t ? "tap" : ""}" ${h.t ? `data-t="${h.t}" role="button" tabindex="0"` : ""}>
+        <span class="hint-icon ${h.cls}">${h.icon}</span>
+        <div><b>${escapeHtml(h.title)}</b><p>${escapeHtml(h.text)}</p></div>
+      </div>`).join("") +
+      `<p class="hint-note">Classic chart-reading signals, the same ones taught for stocks. They show what traders watch, not what will happen. Not financial advice.</p>`;
+  }
+
   head(left, right) {
     this.el.querySelector(".h-left").innerHTML = left;
     this.el.querySelector(".h-right").innerHTML = right;
@@ -359,7 +614,10 @@ let newsItems = [];
 let newsUpdated = 0;
 
 const priceChart = new Chart($("chart"), "price");
-const compareChart = new Chart($("compare-chart"), "pct", (t) => renderLegend(t));
+const compareChart = new Chart($("compare-chart"), "pct", {
+  onHover: (t) => renderLegend(t),
+  focus: (series) => series.find((s) => s.id === coin) || series[0], // signals follow your main coin
+});
 
 // ---------- tabs and range buttons ----------
 document.querySelectorAll(".tab").forEach((btn) =>

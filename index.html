@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Crypto Tracker</title>
-  <link rel="stylesheet" href="style.css?v=202612191605">
+  <link rel="stylesheet" href="style.css?v=202612191632">
 </head>
 <body>
   <header>
@@ -32,6 +32,8 @@
         <div id="chart" class="chart"></div>
       </div>
 
+      <div id="market-read" class="market-read"></div>
+
       <div id="stats" class="stats"></div>
 
       <p class="meta">All prices from Coinbase: live price on every trade, short charts (1m to 4H) move with every trade. Last update <span id="updated">--</span></p>
@@ -44,6 +46,7 @@
         not proof the story caused it.
       </p>
       <p id="news-count" class="meta"></p>
+      <div id="news-mood" class="mood-card"></div>
       <div id="news-list" class="news-list">Loading news…</div>
     </section>
 
@@ -60,6 +63,6 @@
     </section>
   </main>
 
-  <script src="app.js?v=202612191605"></script>
+  <script src="app.js?v=202612191632"></script>
 </body>
 </html>

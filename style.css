@@ -476,3 +476,60 @@ body.no-scroll { overflow: hidden; }
 .hint.outlook b { font-size: 1rem; }
 .hint.outlook ul { margin: 6px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 0.8rem; line-height: 1.45; }
 .plot .fill-band { fill: rgba(88, 166, 255, 0.06); }
+
+/* ---- volume, zones, bands, MACD, divergences ---- */
+.plot .vol.up { fill: var(--up); opacity: 0.35; }
+.plot .vol.dn { fill: var(--down); opacity: 0.35; }
+.plot .zone.support { fill: var(--up); opacity: 0.12; }
+.plot .zone.resistance { fill: var(--down); opacity: 0.12; }
+.plot .zone-label { font-size: 10px; font-weight: 600; }
+.plot .zone-label.support { fill: var(--up); }
+.plot .zone-label.resistance { fill: var(--down); }
+.plot .bb { fill: none; stroke: #a371f7; stroke-width: 1; opacity: 0.8; }
+.plot .bb-mid { fill: none; stroke: #a371f7; stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.6; }
+.plot .bb-fill { fill: #a371f7; opacity: 0.06; }
+.plot .macd-line { fill: none; stroke: #58a6ff; stroke-width: 1.3; }
+.plot .macd-sig { fill: none; stroke: #f0883e; stroke-width: 1.3; }
+.plot .panel-sep { stroke: var(--border); }
+.plot .div { stroke-width: 1.5; stroke-dasharray: 4 3; }
+.plot .div.bull { stroke: var(--up); }
+.plot .div.bear { stroke: var(--down); }
+
+/* ---- "Reading this chart" card ---- */
+.hint.explain { border-color: var(--accent); background: rgba(88, 166, 255, 0.06); }
+.hint.explain ul { margin: 6px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 0.8rem; line-height: 1.45; }
+.hint.explain li { margin-top: 6px; }
+.hint-icon.info { color: var(--accent); background: rgba(88, 166, 255, 0.15); }
+
+/* ---- market read card ---- */
+.market-read:empty { display: none; }
+.market-read { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin: 12px 0; }
+.read-row + .read-row { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 10px; }
+.read-row > b { font-size: 0.9rem; }
+.read-row p { margin: 6px 0 0; color: var(--muted); font-size: 0.82rem; line-height: 1.45; }
+.mtf { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 8px; }
+.mtf-chip { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border-radius: 8px;
+  border: 1px solid var(--border); background: transparent; color: var(--muted); font: inherit; font-size: 0.95rem; cursor: pointer; }
+.mtf-chip span { font-size: 0.72rem; }
+.mtf-chip.up { color: var(--up); border-color: rgba(46, 160, 67, 0.5); background: rgba(46, 160, 67, 0.1); }
+.mtf-chip.down { color: var(--down); border-color: rgba(248, 81, 73, 0.5); background: rgba(248, 81, 73, 0.1); }
+.fng { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.fng-bar { position: relative; flex: 1; height: 8px; border-radius: 4px;
+  background: linear-gradient(90deg, var(--down), #d4a72c 50%, var(--up)); }
+.fng-bar span { position: absolute; top: -4px; width: 4px; height: 16px; margin-left: -2px; background: var(--text); border-radius: 2px; }
+.fng b { font-size: 0.85rem; white-space: nowrap; }
+
+/* ---- news mood ---- */
+.mood-card:empty { display: none; }
+.mood-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin: 8px 0 12px; }
+.mood-card p { margin: 6px 0 0; color: var(--muted); font-size: 0.82rem; line-height: 1.45; }
+.mood-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; margin-top: 8px; background: var(--border); }
+.mood-bar .pos { background: var(--up); }
+.mood-bar .neu { background: #6e7681; }
+.mood-bar .neg { background: var(--down); }
+.mood.pos { color: var(--up); }
+.mood.neg { color: var(--down); }
+/* room for the MACD panel */
+.chart.with-panel { height: 340px; }
+.compare-chart.with-panel { height: 400px; }
+.chart-card.big .chart.with-panel { height: auto; }

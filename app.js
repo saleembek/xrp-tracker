@@ -191,11 +191,11 @@ async function fillDaily(f, a, b) {
     if (f.src === "Bitstamp") {
       const d = await getJson2(`https://www.bitstamp.net/api/v2/ohlc/${f.pair}/?step=86400&limit=1000` +
         `&start=${Math.floor(from / 1000)}&end=${Math.floor(to / 1000)}`);
-      for (const c of d?.data?.ohlc || []) if (+c.volume > 0) out.push([c.timestamp * 1000, +c.close]);
+      for (const c of d?.data?.ohlc || []) if (+c.volume > 0) out.push([c.timestamp * 1000, +c.close, +c.volume * +c.close]);
     } else {
       const d = await getJson2(`https://data-api.binance.vision/api/v3/klines?symbol=${f.pair}&interval=1d` +
         `&startTime=${from}&endTime=${to}&limit=1000`);
-      for (const k of d || []) if (+k[5] > 0) out.push([k[0], +k[4]]);
+      for (const k of d || []) if (+k[5] > 0) out.push([k[0], +k[4], +k[7]]);
     }
   }
   return out.filter((q) => q[0] >= a && q[0] < b);
@@ -213,11 +213,11 @@ async function getSeries(coinId, key) {
   if (r.gran === 0) {
     // 1-minute view: individual trades
     const trades = await cbJson(`${API}/${coinId}-USD/trades?limit=1000`);
-    const all = trades.map((t) => [Date.parse(t.time), Number(t.price)]).sort((a, b) => a[0] - b[0]);
+    const all = trades.map((t) => [Date.parse(t.time), Number(t.price), Number(t.size) * Number(t.price)]).sort((a, b) => a[0] - b[0]);
     points = all.filter((p) => p[0] >= startMs);
     // Start the line at the last price before the window (quiet coins may have no trades in it)
     const before = all.filter((p) => p[0] < startMs).pop() || points[0];
-    if (before) points.unshift([startMs, before[1]]);
+    if (before) points.unshift([startMs, before[1], 0]);
   } else {
     const rows = [];
     const chunk = r.gran * 300 * 1000; // 300 candles per request
@@ -245,7 +245,7 @@ async function getSeries(coinId, key) {
       .filter((row) => !seen.has(row[0]) && seen.add(row[0]))
       .sort((a, b) => a[0] - b[0]);
     // Candles with zero trades repeat an old price (e.g. Coinbase paused XRP Jan 2021 - Jul 2023): drop them
-    points = sorted.filter((row) => row[5] > 0).map((row) => [row[0] * 1000, row[4]]);
+    points = sorted.filter((row) => row[5] > 0).map((row) => [row[0] * 1000, row[4], row[5] * row[4]]);
     // Long stretches with no trading (7+ days, on 6h/daily data) are shown as pauses
     const pauses = [];
     if (r.gran >= 21_600 && points.length && sorted.length) {
@@ -284,8 +284,12 @@ async function getSeries(coinId, key) {
 
 // ---------- chart reading: Fibonacci + classic signals ----------
 const FIB_RATIOS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-const tools = Object.assign({ fib: true, sig: true }, load("tools", {})); // switches, shared by all charts
+const tools = Object.assign({ fib: true, sig: true, vol: true, sr: true, bb: false, macd: false }, load("tools", {})); // switches, shared by all charts
 const charts = [];
+const TOOL_LIST = [
+  ["fib", "φ Fibonacci"], ["sig", "▲▼ Signals"], ["vol", "▮ Volume"],
+  ["sr", "≡ S/R zones"], ["bb", "◌ Bands"], ["macd", "∿ MACD"],
+];
 
 function sma(ys, n) {
   const out = [];
@@ -313,6 +317,54 @@ function rsi(ys, n = 14) {
   }
   return loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
 }
+// RSI value at every point (null until there is enough data)
+function rsiSeries(ys, n = 14) {
+  const out = Array(ys.length).fill(null);
+  if (ys.length <= n + 1) return out;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= n; i++) {
+    const d = ys[i] - ys[i - 1];
+    d > 0 ? (gain += d) : (loss -= d);
+  }
+  gain /= n; loss /= n;
+  const val = () => (loss === 0 ? 100 : 100 - 100 / (1 + gain / loss));
+  out[n] = val();
+  for (let i = n + 1; i < ys.length; i++) {
+    const d = ys[i] - ys[i - 1];
+    gain = (gain * (n - 1) + Math.max(d, 0)) / n;
+    loss = (loss * (n - 1) + Math.max(-d, 0)) / n;
+    out[i] = val();
+  }
+  return out;
+}
+function ema(ys, n) {
+  const k = 2 / (n + 1), out = [];
+  let e = null;
+  ys.forEach((v, i) => { e = e == null ? v : v * k + e * (1 - k); out.push(i >= n - 1 ? e : null); });
+  return out;
+}
+// MACD (12, 26, 9): momentum line, its signal line, and the gap between them (histogram)
+function macdOf(ys) {
+  if (ys.length < 40) return null;
+  const f = ema(ys, 12), sl = ema(ys, 26);
+  const line = ys.map((_, i) => (sl[i] == null ? null : f[i] - sl[i]));
+  const start = line.findIndex((v) => v != null);
+  const sig = Array(start).fill(null).concat(ema(line.slice(start), 9));
+  const hist = line.map((v, i) => (v == null || sig[i] == null ? null : v - sig[i]));
+  return { line, sig, hist };
+}
+// Bollinger Bands (20, 2): average ± 2 standard deviations
+function bands(ys, n = 20, k = 2) {
+  const mid = [], up = [], lo = [];
+  for (let i = 0; i < ys.length; i++) {
+    if (i < n - 1) { mid.push(null); up.push(null); lo.push(null); continue; }
+    const w = ys.slice(i - n + 1, i + 1), m = w.reduce((a, b) => a + b, 0) / n;
+    const sd = Math.sqrt(w.reduce((a, b) => a + (b - m) ** 2, 0) / n);
+    mid.push(m); up.push(m + k * sd); lo.push(m - k * sd);
+  }
+  return { mid, up, lo };
+}
+
 // ZigZag: swing highs/lows where price reversed by at least `th`
 function zigzag(ys, th) {
   const piv = [];
@@ -388,8 +440,66 @@ function analyze(points) {
     }
   }
 
+  const rsiS = rsiSeries(ys);
+  const macd = macdOf(ys);
+
+  // Bollinger: how wide the bands are now compared with the rest of this chart
+  const bb = n >= 30 ? bands(ys) : null;
+  let bbInfo = null;
+  if (bb) {
+    const widths = bb.up.map((u, i) => (u == null ? null : u - bb.lo[i])).filter((v) => v != null).sort((p, q) => p - q);
+    const wNow = bb.up[n - 1] - bb.lo[n - 1];
+    const rank = widths.findIndex((v) => v >= wNow) / widths.length; // 0 = narrowest on this chart
+    const yN = ys[n - 1];
+    const pos = yN > bb.up[n - 1] ? "above" : yN < bb.lo[n - 1] ? "below" : yN >= bb.mid[n - 1] ? "upper" : "lower";
+    bbInfo = { squeeze: rank <= 0.12, wide: rank >= 0.88, pos };
+  }
+
+  // finer swings, for divergences and support/resistance zones
+  const fine = zigzag(ys, rng * 0.08).filter((p) => !p.live);
+  const divs = [];
+  for (const type of ["H", "L"]) {
+    const two = fine.filter((p) => p.type === type).slice(-2);
+    if (two.length < 2 || two[1].i < n * 0.6) continue; // only recent ones matter
+    const [p1, p2] = two;
+    for (const [ind, ser] of [["RSI", rsiS], ["MACD", macd?.line]]) {
+      if (!ser || ser[p1.i] == null || ser[p2.i] == null) continue;
+      const g = ind === "RSI" ? 3 : Math.abs(ser[p1.i]) * 0.1;
+      if (type === "H" && ys[p2.i] > ys[p1.i] && ser[p2.i] < ser[p1.i] - g) divs.push({ type: "bear", ind, a: p1.i, b: p2.i });
+      if (type === "L" && ys[p2.i] < ys[p1.i] && ser[p2.i] > ser[p1.i] + g) divs.push({ type: "bull", ind, a: p1.i, b: p2.i });
+    }
+  }
+
+  // support/resistance: price areas where several swings turned around
+  const tolZ = rng * 0.03;
+  const groups = [];
+  for (const q of fine.map((p) => ({ v: ys[p.i], i: p.i })).sort((p, q2) => p.v - q2.v)) {
+    const g = groups.at(-1);
+    if (g && q.v - g.at(-1).v <= tolZ) g.push(q); else groups.push([q]);
+  }
+  const zones = groups.filter((g) => g.length >= 2).map((g) => {
+    const vs = g.map((q) => q.v);
+    return { lo: Math.min(...vs) - tolZ / 3, hi: Math.max(...vs) + tolZ / 3, mid: vs.reduce((t, v) => t + v, 0) / vs.length,
+      touches: g.length, last: Math.max(...g.map((q) => q.i)) };
+  }).sort((p, q) => q.touches - p.touches || q.last - p.last)
+    .filter((z, i, arr) => !arr.slice(0, i).some((k) => Math.abs(k.mid - z.mid) < tolZ * 2)) // no near-duplicates
+    .slice(0, 4)
+    .map((z) => ({ ...z, kind: z.mid < ys[n - 1] ? "support" : "resistance" }));
+
+  // volume: money traded on up moves (buyers pushing) vs down moves (sellers pushing)
+  const vols = points.map((p) => p[3] || 0);
+  let vol = null;
+  if (n >= 10 && vols.filter((v) => v > 0).length >= n * 0.5) {
+    let upV = 0, dnV = 0;
+    for (let i = 1; i < n; i++) ys[i] >= ys[i - 1] ? (upV += vols[i]) : (dnV += vols[i]);
+    const avg = vols.reduce((t, v) => t + v, 0) / n;
+    const k = Math.max(2, Math.round(n * 0.1));
+    const recentAvg = vols.slice(-k - 1, -1).reduce((t, v) => t + v, 0) / k; // skip the unfinished last bar
+    vol = { upV, dnV, ratio: dnV ? upV / dnV : 9, avg, recentX: avg ? recentAvg / avg : 1 };
+  }
+
   return { ys, hi, lo, hiI, loI, rng, up, fib, piv, patterns: patterns.slice(-2), trend, fast, slow,
-    crosses: crosses.slice(-2), rsi: rsi(ys) };
+    crosses: crosses.slice(-2), rsi: rsi(ys), rsiS, macd, bb, bbInfo, divs, zones, vol };
 }
 
 // How far ahead a reading on this time frame is meant for
@@ -440,25 +550,44 @@ function buildOutlook(a, points, toPrice, span, coinName) {
     else if (r <= 30) add(1, `RSI ${r} is oversold: a bounce is common from here.`);
   }
 
-  // nearest levels above and below: Fibonacci lines and confirmed swing highs/lows
-  const lv = [...a.fib.map((l) => l.y), ...a.piv.map((q) => a.ys[q.i]), a.hi, a.lo];
+  for (const d of a.divs) {
+    const bull = d.type === "bull";
+    add(bull ? 1.5 : -1.5, `${d.ind} ${bull ? "bullish" : "bearish"} divergence: price made a ${bull ? "lower low" : "higher high"} but ${d.ind} didn't, so the ${bull ? "selling" : "buying"} is losing strength.`);
+  }
+  if (a.macd && a.macd.line[last] != null && a.macd.sig[last] != null) {
+    const L = a.macd.line[last], S = a.macd.sig[last], H = a.macd.hist[last], Hp = a.macd.hist[last - 1];
+    const grow = H != null && Hp != null ? (Math.abs(H) > Math.abs(Hp) ? ", and the gap is growing" : ", but the gap is shrinking") : "";
+    add(L > S ? 1 : -1, `MACD is ${L > S ? "above" : "below"} its signal line${grow}: momentum is ${L > S ? "up" : "down"}.`);
+  }
+  if (a.vol) {
+    if (a.vol.ratio >= 1.3) add(1, `More money traded on up moves than down moves (${a.vol.ratio.toFixed(1)}×): buyers are more active.`);
+    else if (a.vol.ratio <= 0.77) add(-1, `More money traded on down moves than up moves (${(1 / a.vol.ratio).toFixed(1)}×): sellers are more active.`);
+  }
+  if (a.bbInfo) {
+    if (a.bbInfo.pos === "above") add(-0.5, "Price is above the upper Bollinger Band: stretched, it often cools off.");
+    else if (a.bbInfo.pos === "below") add(0.5, "Price is below the lower Bollinger Band: stretched, it often snaps back.");
+    if (a.bbInfo.squeeze) why.push("• Bollinger squeeze: the bands are very narrow. A big move usually follows soon, in either direction.");
+  }
+
+  // nearest levels above and below: Fibonacci lines, swing highs/lows and S/R zones
+  const lv = [...a.fib.map((l) => l.y), ...a.piv.map((q) => a.ys[q.i]), ...a.zones.map((z) => z.mid), a.hi, a.lo];
   // the level to hold is the closest one; a target has to be a real move away (8% of the chart's range)
   const near = a.rng * 0.015, far = a.rng * 0.08;
   const dn = (d) => lv.filter((v) => v < y - d).sort((m, k) => k - m)[0];
   const upL = (d) => lv.filter((v) => v > y + d).sort((m, k) => m - k)[0];
   let below = dn(near), above = upL(near);
-  if (score >= 2) above = upL(far);
-  else if (score <= -2) below = dn(far);
+  if (score >= 2.5) above = upL(far);
+  else if (score <= -2.5) below = dn(far);
   const F = (v) => fmtPrice(toPrice(v));
 
   const when = horizon(span);
   let icon, cls, title, text;
-  if (score >= 2) {
+  if (score >= 2.5) {
     icon = "▲"; cls = "up"; title = `Leaning bullish for ${when}`;
     text = above != null
       ? `Signals point up. If ${coinName} holds above ${below != null ? F(below) : "its recent low"}, the next level traders expect is ${F(above)}.`
       : `Signals point up and ${coinName} is at the top of this chart: a new high is in play${below != null ? `, with support at ${F(below)}` : ""}.`;
-  } else if (score <= -2) {
+  } else if (score <= -2.5) {
     icon = "▼"; cls = "down"; title = `Leaning bearish for ${when}`;
     text = below != null
       ? `Signals point down. If ${coinName} stays below ${above != null ? F(above) : "its recent high"}, the next level traders expect is ${F(below)}.`
@@ -467,7 +596,7 @@ function buildOutlook(a, points, toPrice, span, coinName) {
     icon = "↔"; cls = "flat"; title = `Mixed signals for ${when}`;
     text = `No strong lean either way.${above != null ? ` A move above ${F(above)} would turn it bullish` : ""}${above != null && below != null ? ";" : ""}${below != null ? ` a drop below ${F(below)} would turn it bearish` : ""}.`;
   }
-  return { icon, cls, title, text, why, outlook: true, t: points[last][0] };
+  return { icon, cls, title, text, why, outlook: true, t: points[last][0], score };
 }
 
 // Plain-English hints for what was found. toPrice turns a chart value into a price.
@@ -513,6 +642,14 @@ function buildHints(a, points, toPrice, span, coinName) {
         title: `${bull ? "Bullish" : "Bearish"} moving-average cross at ${T(c.i)}`,
         text: `The fast average (9) crossed ${bull ? "above" : "below"} the slow average (21): short-term momentum turned ${bull ? "up" : "down"}.` });
     }
+    for (const d of a.divs) {
+      const bull = d.type === "bull";
+      hints.push({ icon: "⇅", cls: bull ? "up" : "down", t: points[d.b][0],
+        title: `${bull ? "Bullish" : "Bearish"} ${d.ind} divergence (${T(d.a)} → ${T(d.b)})`,
+        text: bull
+          ? `Price made a lower low but ${d.ind} made a higher low. Sellers are running out of strength: a classic early sign of a turn up.`
+          : `Price made a higher high but ${d.ind} made a lower high. Buyers are running out of strength: a classic early sign of a turn down.` });
+    }
     if (a.rsi != null) {
       const r = Math.round(a.rsi);
       hints.push(r >= 70
@@ -522,7 +659,118 @@ function buildHints(a, points, toPrice, span, coinName) {
           : { icon: "RSI", cls: "flat", title: `RSI ${r}: neutral`, text: "Momentum is neither stretched up (70+) nor down (30−)." });
     }
   }
+  if (tools.sr) {
+    const y0 = lastY;
+    const sup = a.zones.filter((z) => z.mid < y0).sort((p, q) => q.mid - p.mid)[0];
+    const res = a.zones.filter((z) => z.mid >= y0).sort((p, q) => p.mid - q.mid)[0];
+    if (sup) hints.push({ icon: "S", cls: "up", t: points[sup.last][0], title: `Support zone ${fmtPrice(toPrice(sup.lo))} – ${fmtPrice(toPrice(sup.hi))}`,
+      text: `Price turned up or down here ${sup.touches} times. Buyers tend to step in at this area; a close below it is a warning sign.` });
+    if (res) hints.push({ icon: "R", cls: "down", t: points[res.last][0], title: `Resistance zone ${fmtPrice(toPrice(res.lo))} – ${fmtPrice(toPrice(res.hi))}`,
+      text: `Price turned here ${res.touches} times. Sellers tend to show up at this area; a strong close above it often starts a new leg up.` });
+    if (!sup && !res) hints.push({ icon: "≡", cls: "flat", title: "No S/R zones yet", text: "No price area has turned the market at least twice on this view. Try a longer time frame." });
+  }
+  if (tools.vol && a.vol) {
+    const x = a.vol.recentX, r = a.vol.ratio;
+    hints.push({ icon: "▮", cls: r >= 1.3 ? "up" : r <= 0.77 ? "down" : "flat",
+      title: `Volume ${x >= 1.5 ? "is high" : x <= 0.6 ? "is low" : "is normal"} (${x.toFixed(1)}× average)`,
+      text: `${r >= 1.3 ? `Up moves had ${r.toFixed(1)}× the money of down moves: buyers are in charge.` : r <= 0.77 ? `Down moves had ${(1 / r).toFixed(1)}× the money of up moves: sellers are in charge.` : "Money on up and down moves is about even."} ${x >= 1.5 ? "High volume means the current move has real conviction." : x <= 0.6 ? "Low volume moves often fade or reverse." : ""}`.trim() });
+  }
+  if (tools.bb && a.bbInfo) {
+    const b = a.bbInfo;
+    const where = { above: "above the upper band (stretched up)", below: "below the lower band (stretched down)", upper: "in the upper half of the bands", lower: "in the lower half of the bands" }[b.pos];
+    hints.push({ icon: "◌", cls: b.pos === "above" ? "down" : b.pos === "below" ? "up" : "flat",
+      title: b.squeeze ? "Bollinger squeeze: big move coming?" : `Price is ${where}`,
+      text: b.squeeze
+        ? `The bands are the narrowest on this chart. Quiet periods like this usually end with a sharp move. Watch which band breaks first. Price is ${where}.`
+        : `Price spends about 95% of the time inside the bands. ${b.wide ? "The bands are very wide: a big move is already happening." : "Band width is normal."}` });
+  }
+  if (tools.macd && a.macd) {
+    const i = a.ys.length - 1, L = a.macd.line[i], S = a.macd.sig[i], H = a.macd.hist[i], Hp = a.macd.hist[i - 1];
+    if (L != null && S != null) {
+      const upM = L > S, grow = H != null && Hp != null && Math.abs(H) > Math.abs(Hp);
+      hints.push({ icon: "∿", cls: upM ? "up" : "down", title: `MACD ${upM ? "above" : "below"} signal, ${grow ? "strengthening" : "fading"}`,
+        text: `${upM ? "Upward" : "Downward"} momentum ${grow ? "is building: the bars are getting bigger." : "is slowing: the bars are shrinking, which often comes before a cross the other way."} ${L > 0 ? "MACD is above zero (bigger picture leaning up)." : "MACD is below zero (bigger picture leaning down)."}` });
+    }
+  }
   return hints;
+}
+
+// ---------- "Reading this chart": plain-English walk-through of the chart and the tools that are on ----------
+const GRAN_TEXT = { 0: "a single trade", 60: "1 minute", 300: "5 minutes", 3600: "1 hour", 21600: "6 hours", 86400: "1 day" };
+function buildExplain(c, a, fs, toPrice) {
+  const inView = fs.points.filter((p) => p[0] >= c.geom.t0 && p[0] <= c.geom.t1);
+  const pts = inView.length >= 2 ? inView : fs.points;
+  const when = (t) => fmtFull(t, c.daily ? Infinity : c.viewSpan);
+  const F = (v) => fmtPrice(toPrice(v));
+  const lines = [];
+  let text;
+  const frame = c.view ? `Zoomed in on ${when(c.geom.t0)} – ${when(c.geom.t1)}.` : `${c.rangeLabel || "This"} chart.`;
+  const each = c.gran == null ? "" : c.gran === 0 ? " Each point is a single trade." : ` Each point is ${GRAN_TEXT[c.gran]} of trading (${pts.length} points).`;
+
+  if (c.kind === "price") {
+    const f = pts[0], l = pts.at(-1);
+    const hiP = pts.reduce((m, p) => (p[2] > m[2] ? p : m)), loP = pts.reduce((m, p) => (p[2] < m[2] ? p : m));
+    const pct = ((l[2] - f[2]) / f[2]) * 100;
+    text = `${frame}${each} ${fs.name} went from ${fmtPrice(f[2])} to ${fmtPrice(l[2])} (${fmtPct(pct)}). ` +
+      `High ${fmtPrice(hiP[2])} (${when(hiP[0])}), low ${fmtPrice(loP[2])} (${when(loP[0])}).`;
+    if (c.gran) {
+      let big = null;
+      for (let i = 1; i < pts.length; i++) {
+        const ch = ((pts[i][2] - pts[i - 1][2]) / pts[i - 1][2]) * 100;
+        if (!big || Math.abs(ch) > Math.abs(big.ch)) big = { ch, t: pts[i][0] };
+      }
+      if (big) text += ` Biggest single move: ${fmtPct(big.ch)} (${when(big.t)}).`;
+    }
+  } else {
+    const rows = c.vis.map((s) => {
+      const q = s.points.filter((p) => p[0] >= c.geom.t0 && p[0] <= c.geom.t1);
+      const r = q.length >= 2 ? q : s.points;
+      return { name: s.name, pct: r.at(-1)[1] - r[0][1] };
+    }).sort((p, q) => q.pct - p.pct);
+    text = `${frame}${each} Each line is how much a coin went up or down from the left edge, so coins with different prices can share one chart. ` +
+      (rows.length > 1
+        ? `Best: ${rows[0].name} ${fmtPct(rows[0].pct)}. Worst: ${rows.at(-1).name} ${fmtPct(rows.at(-1).pct)}. Gap between them: ${Math.abs(rows[0].pct - rows.at(-1).pct).toFixed(1)} points.`
+        : `${rows[0].name}: ${fmtPct(rows[0].pct)}.`) +
+      ` The tools below are drawn on ${fs.name} (your main coin when it's in the chart).`;
+  }
+
+  const y = a.ys.at(-1);
+  if (tools.fib) {
+    const r = a.up ? (a.hi - y) / a.rng : (y - a.lo) / a.rng;
+    const above = a.fib.filter((l) => l.y > y).sort((p, q) => p.y - q.y)[0], below = a.fib.filter((l) => l.y <= y).sort((p, q) => q.y - p.y)[0];
+    lines.push(`φ Fibonacci: dotted lines split the ${a.up ? "rise" : "drop"} from ${F(a.up ? a.lo : a.hi)} to ${F(a.up ? a.hi : a.lo)}. ` +
+      `Price has ${a.up ? "given back" : "won back"} ${Math.round(r * 100)}% of it${above && below ? `, sitting between the ${+(below.r * 100).toFixed(1)}% (${F(below.y)}) and ${+(above.r * 100).toFixed(1)}% (${F(above.y)}) lines` : ""}. The gold band (50–61.8%) is where pullbacks often stop.`);
+  }
+  if (tools.sig) {
+    const fa = a.fast && a.fast.at(-1) != null ? (a.fast.at(-1) > a.slow.at(-1) ? "the fast average is above the slow one (short-term up)" : "the fast average is below the slow one (short-term down)") : "too few points for averages";
+    lines.push(`▲▼ Signals: red ▼ / green ▲ mark ${a.piv.length} swing highs and lows; blue and purple lines are the 9- and 21-point averages: ${fa}. ` +
+      `${a.patterns.length ? `M/W marks a double top/bottom (${a.patterns.length}).` : "No double top or bottom right now."}${a.divs.length ? ` Dashed lines mark ${a.divs.length} RSI/MACD divergence${a.divs.length > 1 ? "s" : ""}.` : ""}`);
+  }
+  if (tools.vol && c.kind === "price") {
+    lines.push(a.vol
+      ? `▮ Volume: bars along the bottom are dollars traded per point (green = price closed up, red = down). Latest volume is ${a.vol.recentX.toFixed(1)}× normal; ${a.vol.ratio >= 1.3 ? "buyers" : a.vol.ratio <= 0.77 ? "sellers" : "neither side"} ${a.vol.ratio >= 1.3 || a.vol.ratio <= 0.77 ? "are doing more of the trading" : "is clearly in charge"}.`
+      : "▮ Volume: not available for this view.");
+  }
+  if (tools.sr) {
+    const sup = a.zones.filter((z) => z.mid < y).sort((p, q) => q.mid - p.mid)[0], res = a.zones.filter((z) => z.mid >= y).sort((p, q) => p.mid - q.mid)[0];
+    lines.push(`≡ S/R zones: shaded bands where price turned at least twice (green = support below price, red = resistance above). ` +
+      (a.zones.length ? `${sup ? `Nearest support ${F(sup.mid)} (${sup.touches}×). ` : "No support zone below. "}${res ? `Nearest resistance ${F(res.mid)} (${res.touches}×).` : "No resistance zone above."}` : "None on this view yet."));
+  }
+  if (tools.bb) {
+    const b = a.bbInfo;
+    lines.push(b
+      ? `◌ Bands: price stays inside these about 95% of the time. Now ${({ above: "above the top band (stretched up)", below: "below the bottom band (stretched down)", upper: "in the upper half", lower: "in the lower half" })[b.pos]}; the bands are ${b.squeeze ? "squeezed tight, so a big move is likely soon" : b.wide ? "very wide, so a big move is already under way" : "a normal width"}.`
+      : "◌ Bands: need at least 30 points. Pick a longer time frame.");
+  }
+  if (tools.macd) {
+    const i = a.ys.length - 1, m = a.macd;
+    lines.push(m && m.line[i] != null && m.sig[i] != null
+      ? `∿ MACD${c.kind === "price" ? " (panel under the chart)" : ""}: blue = momentum, orange = its signal line, bars = the gap. Now ${m.line[i] > m.sig[i] ? "above" : "below"} the signal with ${Math.abs(m.hist[i]) > Math.abs(m.hist[i - 1] ?? 0) ? "growing" : "shrinking"} bars: momentum ${m.line[i] > m.sig[i] ? "up" : "down"}, ${Math.abs(m.hist[i]) > Math.abs(m.hist[i - 1] ?? 0) ? "getting stronger" : "fading"}.`
+      : "∿ MACD: needs at least 40 points. Pick a longer time frame.");
+  }
+  const off = TOOL_LIST.filter(([k]) => !tools[k] && !(k === "vol" && c.kind === "pct")).map(([, l]) => l.replace(/^\S+ /, ""));
+  if (off.length) lines.push(`Off: ${off.join(", ")}. Tap them above the chart to add them.`);
+  return { icon: "?", cls: "info", title: "Reading this chart", text, why: lines, explain: true };
 }
 
 // ---------- chart component (used by every chart) ----------
@@ -674,7 +922,8 @@ class Chart {
     this.frame = requestAnimationFrame(() => { this.frame = null; this.draw(); });
   }
 
-  set(series, span, { message = "", note = "", key = "", pauses = [], gapMs = 0, fills = [] } = {}) {
+  set(series, span, { message = "", note = "", key = "", pauses = [], gapMs = 0, fills = [], gran = null, rangeLabel = "" } = {}) {
+    this.gran = gran; this.rangeLabel = rangeLabel;
     this.fills = fills; // [{ a, b, src }]: stretches priced from another exchange
     this.series = series.filter((s) => s.points.length);
     this.pauses = pauses;  // [[fromMs, toMs]] with no trading: shaded, line broken
@@ -688,6 +937,7 @@ class Chart {
   }
 
   draw() {
+    this.el.classList.toggle("with-panel", !!tools.macd); // taller chart when the MACD panel is on
     const w = this.plot.clientWidth, h = this.plot.clientHeight;
     const full = this.series.flatMap((s) => s.points);
     this.msg.textContent = full.length ? "" : this.message || "Loading…";
@@ -727,7 +977,12 @@ class Chart {
     this.daily = s0.length > 1 && (s0.at(-1)[0] - s0[0][0]) / (s0.length - 1) >= 80_000_000;
     this.viewSpan = viewSpan;
 
+    // analysis of the focus line (used by the tools and the explanation)
+    const fs = this.focus(vis);
+    const a = fs && fs.points.length >= 5 ? analyze(fs.points) : null;
+
     const ys = all.map((p) => p[1]);
+    if (a && tools.bb && a.bb) ys.push(...a.bb.up.filter((v) => v != null), ...a.bb.lo.filter((v) => v != null));
     let min = Math.min(...ys), max = Math.max(...ys);
     if (this.kind === "pct") { min = Math.min(min, 0); max = Math.max(max, 0); }
     if (max - min < (this.kind === "pct" ? 0.5 : Math.abs(max) * 1e-4 || 1e-9)) {
@@ -740,9 +995,13 @@ class Chart {
     for (let v = Math.ceil(min / step) * step; v <= max + step * 1e-9; v += step) ticks.push(v);
     const padR = Math.max(...ticks.map((v) => label(v).length)) * 6.6 + 10;
     const padL = 2, padT = 10, padB = 20;
+    const panelH = a && tools.macd && a.macd ? Math.round(Math.min(80, h * 0.22)) : 0; // MACD panel at the bottom
+    const bot = h - padB - panelH;                     // bottom of the price area
+    const showVol = this.kind === "price" && tools.vol && a && a.vol;
+    const volH = showVol ? (bot - padT) * 0.2 : 0;     // volume bars along the bottom of the price area
     const t0 = v0, t1 = v1, plotW = w - padL - padR;
     const x = (t) => padL + ((t - t0) / (t1 - t0 || 1)) * plotW;
-    const y = (v) => padT + (1 - (v - min) / (max - min)) * (h - padT - padB);
+    const y = (v) => padT + (1 - (v - min) / (max - min)) * (bot - volH * 0.6 - padT);
     this.geom = { t0, t1, padL, plotW, tAt: (px) => t0 + ((px - padL) / plotW) * (t1 - t0) };
 
     let out = "";
@@ -761,14 +1020,39 @@ class Chart {
     for (const f of this.fills || []) {
       const xa = Math.max(padL, x(f.a)), xb = Math.min(w - padR, x(f.b));
       if (xb - xa < 2) continue;
-      out += `<rect x="${xa}" y="${padT}" width="${xb - xa}" height="${h - padT - padB}" class="fill-band"/>`;
-      if (xb - xa > 60) out += `<text x="${xa + 4}" y="${h - padB - 6}" class="pause-label">${f.src} prices</text>`;
+      out += `<rect x="${xa}" y="${padT}" width="${xb - xa}" height="${bot - padT}" class="fill-band"/>`;
+      if (xb - xa > 60) out += `<text x="${xa + 4}" y="${padT + 10}" class="pause-label">${f.src} prices</text>`;
     }
     for (const [a, b] of this.pauses) {
       if (b < t0 || a > t1) continue;
       const xa = Math.max(padL, x(a)), xb = Math.min(w - padR, x(b));
-      out += `<rect x="${xa}" y="${padT}" width="${Math.max(0, xb - xa)}" height="${h - padT - padB}" class="pause"/>`;
+      out += `<rect x="${xa}" y="${padT}" width="${Math.max(0, xb - xa)}" height="${bot - padT}" class="pause"/>`;
       if (xb - xa > 90) out += `<text x="${(xa + xb) / 2}" y="${h / 2}" text-anchor="middle" class="pause-label">No trading on Coinbase</text>`;
+    }
+    if (showVol) {
+      const pts = fs.points, shown = pts.filter((p) => p[0] >= t0 && p[0] <= t1);
+      const vmax = Math.max(...shown.map((p) => p[3] || 0)) || 1;
+      const bw = Math.max(1, (plotW / Math.max(1, shown.length)) * 0.7);
+      pts.forEach((p, i) => {
+        if (!p[3]) return;
+        const bh = Math.max(1, (p[3] / vmax) * volH);
+        out += `<rect x="${(x(p[0]) - bw / 2).toFixed(1)}" y="${(bot - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" class="vol ${i && p[2] < pts[i - 1][2] ? "dn" : "up"}"/>`;
+      });
+    }
+    if (a && tools.sr) {
+      for (const z of a.zones) {
+        const ya = y(z.hi), yb = y(z.lo);
+        out += `<rect x="${padL}" width="${plotW}" y="${ya}" height="${Math.max(2, yb - ya)}" class="zone ${z.kind}"/>` +
+          `<text x="${w - padR - 4}" y="${ya - 2}" text-anchor="end" class="zone-label ${z.kind}">${z.kind === "support" ? "S" : "R"} · ${z.touches}×</text>`;
+      }
+    }
+    if (a && tools.bb && a.bb) {
+      const P = (arr) => arr.map((v, i) => (v == null ? "" : `${arr[i - 1] == null ? "M" : "L"}${x(fs.points[i][0]).toFixed(1)},${y(v).toFixed(1)}`)).join("");
+      const first = a.bb.up.findIndex((v) => v != null);
+      const upPts = a.bb.up.map((v, i) => (v == null ? null : `${x(fs.points[i][0]).toFixed(1)},${y(v).toFixed(1)}`)).filter(Boolean);
+      const loPts = a.bb.lo.map((v, i) => (v == null ? null : `${x(fs.points[i][0]).toFixed(1)},${y(v).toFixed(1)}`)).filter(Boolean).reverse();
+      if (first >= 0) out += `<path d="M${upPts.join("L")}L${loPts.join("L")}Z" class="bb-fill"/>`;
+      out += `<path d="${P(a.bb.up)}" class="bb"/><path d="${P(a.bb.lo)}" class="bb"/><path d="${P(a.bb.mid)}" class="bb-mid"/>`;
     }
     // split a line where the data has a big hole, so no fake straight line is drawn across it
     const segments = (pts) => {
@@ -787,7 +1071,7 @@ class Chart {
       if (this.kind === "price") {
         for (const seg of segs) {
           const sd = seg.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
-          out += `<path d="${sd}L${x(seg.at(-1)[0])},${h - padB}L${x(seg[0][0])},${h - padB}Z" fill="${s.color}" opacity="0.12"/>`;
+          out += `<path d="${sd}L${x(seg.at(-1)[0])},${bot}L${x(seg[0][0])},${bot}Z" fill="${s.color}" opacity="0.12"/>`;
         }
       }
       out += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width || 2}" stroke-linejoin="round"/>`;
@@ -796,9 +1080,7 @@ class Chart {
 
     // Fibonacci + signals on the focus line
     let hints = [];
-    const fs = this.focus(vis);
-    if (fs && fs.points.length >= 5 && (tools.fib || tools.sig)) {
-      const a = analyze(fs.points);
+    if (a) {
       const toPrice = (v) => (this.kind === "price" ? v : fs.base * (1 + v / 100));
       const X = (i) => x(fs.points[i][0]), Y = (i) => y(a.ys[i]);
       if (tools.fib) {
@@ -834,12 +1116,35 @@ class Chart {
         for (const p of a.patterns) {
           const top = p.type === "top", lvl = (a.ys[p.a] + a.ys[p.b]) / 2;
           out += `<line x1="${X(p.a)}" x2="${w - padR}" y1="${y(lvl)}" y2="${y(lvl)}" class="${top ? "res" : "sup"}"/>` +
-            `<text x="${(X(p.a) + X(p.b)) / 2}" y="${top ? Math.max(12, y(lvl) - 18) : Math.min(h - padB - 4, y(lvl) + 28)}" text-anchor="middle" class="pat ${top ? "down" : "up"}">${top ? "M double top" : "W double bottom"}</text>`;
+            `<text x="${(X(p.a) + X(p.b)) / 2}" y="${top ? Math.max(12, y(lvl) - 18) : Math.min(bot - 4, y(lvl) + 28)}" text-anchor="middle" class="pat ${top ? "down" : "up"}">${top ? "M double top" : "W double bottom"}</text>`;
+        }
+        for (const d of a.divs) {
+          out += `<line x1="${X(d.a)}" y1="${Y(d.a)}" x2="${X(d.b)}" y2="${Y(d.b)}" class="div ${d.type}"/>` +
+            `<text x="${X(d.b)}" y="${d.type === "bear" ? Y(d.b) - 20 : Y(d.b) + 30}" text-anchor="end" class="pat ${d.type === "bull" ? "up" : "down"}">${d.ind} div</text>`;
         }
       }
-      hints = buildHints(a, fs.points, toPrice, viewSpan, fs.name);
+      if (panelH) {
+        // MACD panel: histogram bars + MACD line + signal line
+        const m = a.macd, top = bot + 20, pb = h - padB - 2;
+        const vals = [...m.line, ...m.sig].filter((v) => v != null);
+        const mx = Math.max(...vals.map(Math.abs), ...m.hist.filter((v) => v != null).map(Math.abs)) || 1;
+        const my = (v) => (top + pb) / 2 - (v / mx) * ((pb - top) / 2);
+        out += `<line x1="${padL}" x2="${w - padR}" y1="${bot + 3}" y2="${bot + 3}" class="panel-sep"/>` +
+          `<line x1="${padL}" x2="${w - padR}" y1="${my(0)}" y2="${my(0)}" class="grid"/>`;
+        const bw = Math.max(1, (plotW / Math.max(1, fs.points.length)) * 0.6);
+        m.hist.forEach((v, i) => {
+          if (v == null) return;
+          const yy = my(v), y0 = my(0);
+          out += `<rect x="${(X(i) - bw / 2).toFixed(1)}" y="${Math.min(yy, y0).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0.5, Math.abs(yy - y0)).toFixed(1)}" class="vol ${v >= 0 ? "up" : "dn"}"/>`;
+        });
+        const P = (arr) => arr.map((v, i) => (v == null ? "" : `${arr[i - 1] == null ? "M" : "L"}${X(i).toFixed(1)},${my(v).toFixed(1)}`)).join("");
+        out += `<path d="${P(m.line)}" class="macd-line"/><path d="${P(m.sig)}" class="macd-sig"/>`;
+      }
+      if (tools.fib || tools.sig || tools.sr || tools.vol || tools.bb || tools.macd) hints = buildHints(a, fs.points, toPrice, viewSpan, fs.name);
+      hints.unshift(buildExplain(this, a, fs, toPrice));
     }
     out += `</g>`;
+    if (panelH) out += `<text x="${padL + 4}" y="${bot + 16}" class="fib-label">MACD 12·26·9</text>`;
     this.renderHints(hints, fs);
     this.renderNote();
 
@@ -900,12 +1205,12 @@ class Chart {
 
   renderHints(hints, fs) {
     this.toolsEl.innerHTML =
-      `<button data-tool="fib" class="tool ${tools.fib ? "on" : ""}" aria-pressed="${tools.fib}">φ Fibonacci</button>` +
-      `<button data-tool="sig" class="tool ${tools.sig ? "on" : ""}" aria-pressed="${tools.sig}">▲▼ Signals</button>` +
-      (fs && this.kind === "pct" && (tools.fib || tools.sig) ? `<span class="tools-for">on ${escapeHtml(fs.name)}</span>` : "");
+      TOOL_LIST.filter(([k]) => !(k === "vol" && this.kind === "pct"))
+        .map(([k, label]) => `<button data-tool="${k}" class="tool ${tools[k] ? "on" : ""}" aria-pressed="${tools[k]}">${label}</button>`).join("") +
+      (fs && this.kind === "pct" ? `<span class="tools-for">on ${escapeHtml(fs.name)}</span>` : "");
     if (!hints.length) { this.hintsEl.innerHTML = ""; return; }
     this.hintsEl.innerHTML = hints.map((h) =>
-      `<div class="hint ${h.t ? "tap" : ""} ${h.outlook ? "outlook " + h.cls : ""}" ${h.t ? `data-t="${h.t}" role="button" tabindex="0"` : ""}>
+      `<div class="hint ${h.t ? "tap" : ""} ${h.outlook ? "outlook " + h.cls : ""} ${h.explain ? "explain" : ""}" ${h.t ? `data-t="${h.t}" role="button" tabindex="0"` : ""}>
         <span class="hint-icon ${h.cls}">${h.icon}</span>
         <div><b>${escapeHtml(h.title)}</b><p>${escapeHtml(h.text)}</p>${h.why ? `<ul>${h.why.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}</div>
       </div>`).join("") +
@@ -1054,9 +1359,112 @@ async function loadMarket() {
     renderChanges();
     renderStats();
     $("updated").textContent = new Date().toLocaleTimeString();
+    loadMarketRead();
   } catch {
     if (!market) $("changes").innerHTML = `<span class="meta">% changes loading… retrying next minute</span>`;
   }
+}
+
+// ---------- market read: time frames agreeing, link to Bitcoin, Fear & Greed ----------
+const MTF = [["1H", "1h"], ["4H", "4h"], ["24H", "24h"], ["7D", "7d"], ["30D", "30d"], ["1Y", "1y"]];
+const FNG_URL = "https://api.alternative.me/fng/?limit=8";
+let fngCache = null;
+async function loadFng() {
+  if (fngCache && Date.now() - fngCache.at < 3_600_000) return fngCache.data;
+  const d = await getJson(FNG_URL);
+  fngCache = { at: Date.now(), data: d.data || [] };
+  return fngCache.data;
+}
+// how closely two coins move together: correlation of their period-to-period % moves (-1..1)
+function correlation(a, b) {
+  const bm = new Map(b.map((p) => [p[0], p[1]]));
+  const pairs = a.filter((p) => bm.has(p[0])).map((p) => [p[1], bm.get(p[0])]);
+  const ra = [], rb = [];
+  for (let i = 1; i < pairs.length; i++) {
+    ra.push(pairs[i][0] / pairs[i - 1][0] - 1);
+    rb.push(pairs[i][1] / pairs[i - 1][1] - 1);
+  }
+  if (ra.length < 10) return null;
+  const m = (v) => v.reduce((t, x) => t + x, 0) / v.length, ma = m(ra), mb = m(rb);
+  let num = 0, da = 0, db = 0;
+  ra.forEach((x, i) => { num += (x - ma) * (rb[i] - mb); da += (x - ma) ** 2; db += (rb[i] - mb) ** 2; });
+  return da && db ? num / Math.sqrt(da * db) : null;
+}
+async function loadMarketRead() {
+  const id = coin, name = coinInfo(id).name;
+  const frames = await Promise.all(MTF.map(async ([label, key]) => {
+    try {
+      const pts = (await getSeries(id, key)).map(([t, p, v]) => [t, p, p, v || 0]);
+      if (pts.length < 10) return { label, key };
+      const o = buildOutlook(analyze(pts), pts, (v) => v, range(key).span, name);
+      return { label, key, cls: o.cls, score: o.score };
+    } catch { return { label, key }; }
+  }));
+  let corr = null, btc24 = null;
+  if (id !== "BTC") {
+    try {
+      const [mine, btc] = await Promise.all([getSeries(id, "30d"), getSeries("BTC", "30d")]);
+      corr = correlation(mine, btc);
+      const b = livePrices.BTC;
+      if (b?.price && b?.open24h) btc24 = ((b.price - b.open24h) / b.open24h) * 100;
+      else { const d = await getSeries("BTC", "24h"); if (d.length) btc24 = ((d.at(-1)[1] - d[0][1]) / d[0][1]) * 100; }
+    } catch {}
+  }
+  let fng = null;
+  try { fng = await loadFng(); } catch {}
+  if (id !== coin) return;
+  renderMarketRead(name, frames, corr, btc24, fng);
+}
+function renderMarketRead(name, frames, corr, btc24, fng) {
+  const dir = (list) => {
+    const sc = list.filter((f) => f.score != null).map((f) => f.score);
+    if (!sc.length) return 0;
+    const up = sc.filter((v) => v >= 2.5).length, dn = sc.filter((v) => v <= -2.5).length;
+    return up > dn ? 1 : dn > up ? -1 : 0;
+  };
+  const short = dir(frames.slice(0, 3)), long = dir(frames.slice(3));
+  const sum =
+    short === 1 && long === 1 ? "Short and long time frames both lean up. When they agree like this, the signal is at its strongest."
+    : short === -1 && long === -1 ? "Short and long time frames both lean down. When they agree like this, the signal is at its strongest."
+    : short === 1 && long === -1 ? "Short-term bounce inside a longer downtrend. Rallies like this often stall at resistance."
+    : short === -1 && long === 1 ? "Short-term dip inside a longer uptrend. Dips like this have often been bought."
+    : short === 1 ? "Short time frames lean up; the longer ones have no clear direction."
+    : short === -1 ? "Short time frames lean down; the longer ones have no clear direction."
+    : long === 1 ? "Longer time frames lean up; short-term is undecided."
+    : long === -1 ? "Longer time frames lean down; short-term is undecided."
+    : "Time frames disagree or are flat: no clear edge right now.";
+  const chips = frames.map((f) => {
+    const arrow = f.cls === "up" ? "▲" : f.cls === "down" ? "▼" : f.cls === "flat" ? "↔" : "…";
+    return `<button class="mtf-chip ${f.cls || ""}" data-range="${f.key}"><span>${f.label}</span>${arrow}</button>`;
+  }).join("");
+
+  let corrHtml = "";
+  if (corr != null) {
+    const strength = corr >= 0.7 ? "strongly" : corr >= 0.4 ? "somewhat" : "barely";
+    const bt = btc24 != null ? trend(btc24) : null;
+    corrHtml = `<div class="read-row"><b>Link to Bitcoin</b><p>Over the last 30 days ${escapeHtml(name)} moved <b>${strength}</b> with Bitcoin
+      (correlation ${corr.toFixed(2)}, where 1 = moves in lockstep, 0 = no link).
+      ${bt ? `Bitcoin is <span class="${bt.cls}">${bt.arrow} ${fmtPct(btc24)}</span> in 24h.` : ""}
+      ${corr >= 0.7 ? `When Bitcoin moves big, ${escapeHtml(name)} usually follows.` : corr < 0.4 ? `${escapeHtml(name)} is moving on its own news more than with Bitcoin.` : ""}</p></div>`;
+  }
+  let fngHtml = "";
+  if (fng && fng.length) {
+    const v = +fng[0].value, cls = v <= 25 ? "down" : v >= 75 ? "up" : "flat";
+    const ago = (k) => (fng[k] ? `${fng[k].value}` : "--");
+    fngHtml = `<div class="read-row"><b>Fear &amp; Greed (whole crypto market)</b>
+      <div class="fng"><div class="fng-bar"><span style="left:${v}%"></span></div><b class="${cls}">${v} · ${escapeHtml(fng[0].value_classification)}</b></div>
+      <p>Yesterday ${ago(1)} · a week ago ${ago(7)}. A 0–100 mood score built from volatility, momentum, social media and Bitcoin's share.
+      ${v <= 25 ? "Extreme fear has often been near buying chances: people sell in panic." : v >= 75 ? "Extreme greed has often been near tops: people buy in excitement." : "Neither extreme right now."}</p></div>`;
+  }
+  $("market-read").innerHTML = `
+    <div class="read-row"><b>All time frames for ${escapeHtml(name)}</b>
+      <div class="mtf">${chips}</div><p>${sum} Tap one to open that chart.</p></div>
+    ${corrHtml}${fngHtml}`;
+  $("market-read").querySelectorAll(".mtf-chip").forEach((b) =>
+    b.addEventListener("click", () => {
+      document.querySelector(`#price-range .range-btn[data-range="${b.dataset.range}"]`)?.click();
+      $("price-card").scrollIntoView({ behavior: "smooth", block: "start" });
+    }));
 }
 
 // ---------- price chart ----------
@@ -1066,7 +1474,7 @@ async function loadPriceChart() {
   try {
     const pts = await getSeries(id, key);
     if (key !== priceRange || id !== coin) return;
-    const points = pts.map(([t, p]) => [t, p, p]);
+    const points = pts.map(([t, p, v]) => [t, p, p, v || 0]);
     const r = range(key), name = coinInfo(id).name;
     const pauses = pts.pauses || [];
     let span = r.span;
@@ -1094,7 +1502,7 @@ async function loadPriceChart() {
     priceChart.set([{ name, color: "#2ea043", points }], span, {
       message: key === "1m" ? "No trades yet in this minute" : "No data",
       note: notes.join(" · "), key: `${id}:${key}`,
-      pauses, gapMs: r.gran >= 21_600 ? 7 * 86_400_000 : 0, fills: pts.fills || [],
+      pauses, gapMs: r.gran >= 21_600 ? 7 * 86_400_000 : 0, fills: pts.fills || [], gran: r.gran, rangeLabel: r.label,
     });
   } catch (e) {
     if (key === priceRange && id === coin) {
@@ -1195,6 +1603,45 @@ function priceAt(tsMs) {
   return nearest(history14d, tsMs)[1];
 }
 
+// Headline mood from words (rough, not AI): + for words like "surge", "approval"; − for "lawsuit", "hack"
+const POS_RE = /\b(surge[sd]?|surging|soar\w*|rall(y|ies|ied)|jump(s|ed)?|gains?|gained|bull(ish|s)?|approv\w+|wins?|won|victory|partner\w*|adopt\w*|launch\w*|record|all-time high|ath|breakout|break(s)? out|upgrade[sd]?|inflows?|accumulat\w*|recover\w*|boost\w*|spike[sd]?|climb\w*|rebound\w*|optimis\w*|green)\b/gi;
+const NEG_RE = /\b(crash\w*|plung\w+|drops?|dropped|falls?|falling|fell|slump\w*|bear(ish|s)?|lawsuit|sue[sd]?|charges?|hack\w*|exploit\w*|scam\w*|fraud|bans?|banned|reject\w*|delist\w*|outflows?|sell-?off|dump\w*|liquidat\w+|warn\w*|fears?|loss(es)?|declin\w+|tumbl\w+|sinks?|sank|slid(e|es|ing)?|risks?|red)\b/gi;
+function mood(title) {
+  const sc = (title.match(POS_RE) || []).length - (title.match(NEG_RE) || []).length;
+  return sc > 0 ? "pos" : sc < 0 ? "neg" : "neu";
+}
+function renderMood(items) {
+  const el = $("news-mood");
+  if (!items.length) { el.innerHTML = ""; return; }
+  const name = coinInfo(coin).name;
+  const c = { pos: 0, neg: 0, neu: 0 }, after = { pos: [], neg: [] };
+  for (const n of items) {
+    const m = mood(n.title);
+    c[m]++;
+    const t = n.published_on * 1000;
+    if (m !== "neu" && t + 86_400_000 < Date.now()) {
+      const p0 = priceAt(t), p1 = priceAt(t + 86_400_000);
+      if (p0 && p1) after[m].push(((p1 - p0) / p0) * 100);
+    }
+  }
+  const avg = (v) => (v.length ? v.reduce((t, x) => t + x, 0) / v.length : null);
+  const ap = avg(after.pos), an = avg(after.neg);
+  const total = items.length, pp = Math.round((c.pos / total) * 100), np = Math.round((c.neg / total) * 100);
+  const tone = c.pos > c.neg * 1.5 ? "mostly positive" : c.neg > c.pos * 1.5 ? "mostly negative" : "mixed";
+  const fx = (v) => { const t = trend(v); return `<span class="${t.cls}">${t.arrow} ${fmtPct(v)}</span>`; };
+  let lead = "";
+  if (ap != null && an != null) {
+    lead = ap > an + 0.5 ? `So far, good headlines have been followed by better moves than bad ones: news mood is <b>leading</b> ${escapeHtml(name)}'s price.`
+      : `Good and bad headlines were followed by similar moves: the news isn't clearly driving ${escapeHtml(name)}'s price right now.`;
+  }
+  el.innerHTML = `<b>News mood (${NEWS_DAYS} days): ${tone}</b>
+    <div class="mood-bar"><span class="pos" style="width:${pp}%"></span><span class="neu" style="width:${100 - pp - np}%"></span><span class="neg" style="width:${np}%"></span></div>
+    <p>${c.pos} positive · ${c.neu} neutral · ${c.neg} negative.
+    ${ap != null ? `In the 24h after a positive story ${escapeHtml(name)} moved ${fx(ap)} on average` : ""}${ap != null && an != null ? "; " : ""}${an != null ? `after a negative one ${fx(an)}` : ""}${ap != null || an != null ? "." : ""}
+    ${lead}</p>
+    <p class="meta">Mood is read from headline words like "surge" or "lawsuit": a rough guide, not a judgement of the story.</p>`;
+}
+
 function renderNews() {
   const cutoff = Date.now() - NEWS_DAYS * 86_400_000;
   const name = coinInfo(coin).name;
@@ -1205,6 +1652,7 @@ function renderNews() {
   $("news-count").textContent = items.length
     ? `${items.length} ${name} ${items.length === 1 ? "story" : "stories"} from the last ${NEWS_DAYS} days · news updated ${timeAgo(newsUpdated * 1000)}`
     : "";
+  renderMood(items);
   if (!items.length) {
     $("news-list").textContent = newsUpdated
       ? `No ${name} news yet. The news job adds stories every 30 minutes.`
@@ -1232,7 +1680,7 @@ function renderNews() {
         <a class="news-btn" href="${escapeHtml(n.url)}" target="_blank" rel="noopener noreferrer">
           <div class="news-body">
             <div class="news-title">${isNew ? '<span class="badge-new">NEW</span>' : ""}${escapeHtml(n.title)}</div>
-            <div class="news-meta">${escapeHtml(n.source || "")} · ${timeAgo(pubMs)}</div>
+            <div class="news-meta">${escapeHtml(n.source || "")} · ${timeAgo(pubMs)}${{ pos: ' · <span class="mood pos">positive</span>', neg: ' · <span class="mood neg">negative</span>', neu: "" }[mood(n.title)]}</div>
           </div>
           ${impact}
           <span class="chev" aria-hidden="true">›</span>
@@ -1339,7 +1787,7 @@ async function loadCompare() {
     const srcs = [...new Set(ok.flatMap((o) => (o.pts.fills || []).filter((f) => f.b > start).map((f) => `${o.c.name} from ${f.src}`)))];
     if (srcs.length) note += `${note ? " · " : ""}Before Coinbase: ${srcs.join(", ")}`;
   }
-  compareChart.set(series, span, { message: "No data yet. Retrying…", note, key, gapMs: r.gran >= 21_600 ? 7 * 86_400_000 : 0 });
+  compareChart.set(series, span, { message: "No data yet. Retrying…", note, key, gapMs: r.gran >= 21_600 ? 7 * 86_400_000 : 0, gran: r.gran, rangeLabel: r.label });
 }
 
 function renderLegend(hoverT) {
@@ -1389,6 +1837,7 @@ function selectCoin(id) {
   $("price-now").textContent = currentPrice ? fmtPrice(currentPrice) : "--";
   $("changes").innerHTML = `<span class="meta">Loading ${escapeHtml(coinInfo(id).name)}…</span>`;
   $("stats").innerHTML = "";
+  $("market-read").innerHTML = "";
   priceChart.set([], range(priceRange).span, { message: "Loading…", key: `${id}:${priceRange}` });
   renderMainPicker();
   renderNews();

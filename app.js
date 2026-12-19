@@ -24,7 +24,11 @@ const RANGES = [
   { key: "7d", label: "7D", span: 604_800, gran: 3_600, cache: 300_000 },
   { key: "14d", label: "14D", span: 1_209_600, gran: 3_600, cache: 300_000 },
   { key: "30d", label: "30D", span: 2_592_000, gran: 21_600, cache: 600_000 },
+  { key: "3m", label: "3M", span: 7_776_000, gran: 21_600, cache: 600_000 },
   { key: "1y", label: "1Y", span: 31_536_000, gran: 86_400, cache: 3_600_000 },
+  { key: "3y", label: "3Y", span: 94_608_000, gran: 86_400, cache: 3_600_000 },
+  { key: "5y", label: "5Y", span: 157_680_000, gran: 86_400, cache: 3_600_000 },
+  { key: "all", label: "All", span: Infinity, gran: 86_400, cache: 21_600_000 }, // since the coin's first day on Coinbase
 ];
 const range = (key) => RANGES.find((r) => r.key === key);
 const isShort = (key) => range(key).span <= 14_400; // these follow live trades
@@ -107,6 +111,9 @@ function fmtTick(ms, span) {
   if (span <= 2_592_000) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   return d.toLocaleDateString("en-US", { month: "short", year: "2-digit" });
 }
+function fmtDate(ms) {
+  return new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
 // Tooltip: full date and time
 function fmtFull(ms, span) {
   const d = new Date(ms);
@@ -137,6 +144,31 @@ function nearest(points, t) {
   return best;
 }
 
+// ---------- Coinbase requests: at most 5 at once and 8 a second (their public limit is 10/s) ----------
+const cbQueue = [], cbStarted = [];
+let cbActive = 0;
+function cbJson(url) {
+  return new Promise((resolve, reject) => { cbQueue.push({ url, resolve, reject }); cbPump(); });
+}
+function cbPump() {
+  while (cbActive < 5 && cbQueue.length) {
+    const now = Date.now();
+    while (cbStarted.length && now - cbStarted[0] > 1000) cbStarted.shift();
+    if (cbStarted.length >= 8) { setTimeout(cbPump, 1005 - (now - cbStarted[0])); return; }
+    const job = cbQueue.shift();
+    cbActive++;
+    cbStarted.push(now);
+    getJson(job.url)
+      .catch(async (e) => { // one retry if Coinbase says slow down
+        if (!/429/.test(e.message)) throw e;
+        await new Promise((r) => setTimeout(r, 1200));
+        return getJson(job.url);
+      })
+      .then(job.resolve, job.reject)
+      .finally(() => { cbActive--; cbPump(); });
+  }
+}
+
 // ---------- Coinbase price history (cached) ----------
 const cache = new Map(); // "XRP:7d" -> { at, points }
 
@@ -152,7 +184,7 @@ async function getSeries(coinId, key) {
   let points;
   if (r.gran === 0) {
     // 1-minute view: individual trades
-    const trades = await getJson(`${API}/${coinId}-USD/trades?limit=1000`);
+    const trades = await cbJson(`${API}/${coinId}-USD/trades?limit=1000`);
     const all = trades.map((t) => [Date.parse(t.time), Number(t.price)]).sort((a, b) => a[0] - b[0]);
     points = all.filter((p) => p[0] >= startMs);
     // Start the line at the last price before the window (quiet coins may have no trades in it)
@@ -160,19 +192,42 @@ async function getSeries(coinId, key) {
     if (before) points.unshift([startMs, before[1]]);
   } else {
     const rows = [];
-    const chunk = r.gran * 300 * 1000;
-    for (let from = startMs; from < endMs; from += chunk) {
-      const to = Math.min(from + chunk, endMs);
-      const url = `${API}/${coinId}-USD/candles?granularity=${r.gran}` +
-        `&start=${new Date(from).toISOString()}&end=${new Date(to).toISOString()}`;
-      rows.push(...(await getJson(url)));
+    const chunk = r.gran * 300 * 1000; // 300 candles per request
+    const fetchChunk = (a, b) =>
+      cbJson(`${API}/${coinId}-USD/candles?granularity=${r.gran}` +
+        `&start=${new Date(a).toISOString()}&end=${new Date(b).toISOString()}`)
+        .then((d) => (Array.isArray(d) ? d : []));
+    if (key === "all") {
+      // walk back 4 chunks (~3.3 years) at a time until a chunk is empty: that's before the listing
+      let end = endMs;
+      for (let batch = 0; batch < 6; batch++) {
+        const parts = await Promise.all([0, 1, 2, 3].map((k) => fetchChunk(end - (k + 1) * chunk, end - k * chunk)));
+        parts.forEach((d) => rows.push(...d));
+        if (parts.some((d) => !d.length)) break;
+        end -= 4 * chunk;
+      }
+    } else {
+      const parts = [];
+      for (let from = startMs; from < endMs; from += chunk) parts.push(fetchChunk(from, Math.min(from + chunk, endMs)));
+      (await Promise.all(parts)).forEach((d) => rows.push(...d));
     }
     // Coinbase row: [time, low, high, open, close, volume]
     const seen = new Set();
-    points = rows
+    const sorted = rows
       .filter((row) => !seen.has(row[0]) && seen.add(row[0]))
-      .map((row) => [row[0] * 1000, row[4]])
       .sort((a, b) => a[0] - b[0]);
+    // Candles with zero trades repeat an old price (e.g. Coinbase paused XRP Jan 2021 - Jul 2023): drop them
+    points = sorted.filter((row) => row[5] > 0).map((row) => [row[0] * 1000, row[4]]);
+    // Long stretches with no trading (7+ days, on 6h/daily data) are shown as pauses
+    const pauses = [];
+    if (r.gran >= 21_600 && points.length && sorted.length) {
+      const week = 7 * 86_400_000;
+      if (points[0][0] - sorted[0][0] * 1000 >= week) pauses.push([sorted[0][0] * 1000, points[0][0]]);
+      for (let i = 1; i < points.length; i++) {
+        if (points[i][0] - points[i - 1][0] >= week) pauses.push([points[i - 1][0] + r.gran * 1000, points[i][0]]);
+      }
+    }
+    points.pauses = pauses;
   }
   cache.set(id, { at: Date.now(), points });
   return points;
@@ -369,7 +424,12 @@ class Chart {
         <span class="h-right"></span>
         <button class="expand" type="button" aria-label="Open chart full screen" title="Full screen">⤢</button>
       </div>
+      <button class="chart-note" type="button" hidden></button>
       <div class="plot"><svg></svg><div class="tip" hidden></div><div class="plot-msg"></div></div>`;
+    this.uid = "clip" + Math.random().toString(36).slice(2);
+    this.view = null; // { t0, t1 } while zoomed in
+    this.noteEl = el.querySelector(".chart-note");
+    this.noteEl.addEventListener("click", () => { if (this.view) this.resetZoom(); });
     this.plot = el.querySelector(".plot");
     this.svg = el.querySelector("svg");
     this.tip = el.querySelector(".tip");
@@ -395,43 +455,156 @@ class Chart {
       const h = ev.target.closest("[data-t]");
       if (!h) return;
       this.hoverT = Number(h.dataset.t);
+      if (this.view && (this.hoverT < this.view.t0 || this.hoverT > this.view.t1)) this.view = null;
       this.draw();
       this.plot.scrollIntoView({ block: "nearest", behavior: "smooth" });
     });
     charts.push(this);
     new ResizeObserver(() => this.draw()).observe(this.plot);
 
+    // ---- one finger: dot with price · two fingers: pinch to zoom, slide to move · double-tap: reset ----
+    const rel = (ev) => ev.clientX - this.plot.getBoundingClientRect().left;
     const pick = (ev) => {
-      if (!this.geom) return;
       const g = this.geom;
-      const x = ev.clientX - this.plot.getBoundingClientRect().left;
-      this.hoverT = Math.min(Math.max(g.tAt(x), g.t0), g.t1);
-      this.draw();
+      if (!g) return;
+      this.hoverT = Math.min(Math.max(g.tAt(rel(ev)), g.t0), g.t1);
+      this.requestDraw();
     };
-    this.plot.addEventListener("pointerdown", pick);
-    this.plot.addEventListener("pointermove", (ev) => { if (ev.buttons || ev.pointerType === "mouse") pick(ev); });
-    this.plot.addEventListener("pointerleave", (ev) => {
-      if (ev.pointerType === "mouse") { this.hoverT = null; this.draw(); }
+    this.pointers = new Map();
+    this.pinch = null;
+    this.lastTap = 0;
+    this.plot.addEventListener("pointerdown", (ev) => {
+      this.pointers.set(ev.pointerId, rel(ev));
+      if (this.pointers.size === 2 && this.geom) {
+        const [a, b] = [...this.pointers.values()];
+        const g = this.geom, c = (a + b) / 2;
+        this.pinch = { d: Math.abs(a - b) || 1, width: g.t1 - g.t0, tc: g.tAt(c) };
+        this.hoverT = null;
+        this.requestDraw();
+        return;
+      }
+      if (this.pointers.size > 1) return;
+      const now = Date.now(), x = rel(ev);
+      if (now - this.lastTap < 300 && Math.abs(x - this.lastTapX) < 30) { // double-tap
+        this.lastTap = 0;
+        this.hoverT = null;
+        this.resetZoom();
+        return;
+      }
+      this.lastTap = now;
+      this.lastTapX = x;
+      pick(ev);
     });
+    this.plot.addEventListener("pointermove", (ev) => {
+      if (!this.pointers.has(ev.pointerId)) { // mouse hovering without a click
+        if (ev.pointerType === "mouse") pick(ev);
+        return;
+      }
+      this.pointers.set(ev.pointerId, rel(ev));
+      if (this.pinch && this.pointers.size === 2) {
+        const [a, b] = [...this.pointers.values()];
+        const d = Math.abs(a - b) || 1;
+        // keep the moment that was between the fingers under them: zooms and slides together
+        this.zoomTo(this.pinch.tc, (this.pinch.width * this.pinch.d) / d, (a + b) / 2);
+      } else if (!this.pinch) {
+        pick(ev);
+      }
+    });
+    const lift = (ev) => {
+      this.pointers.delete(ev.pointerId);
+      if (!this.pointers.size) this.pinch = null; // until both fingers are up, no dot jumps
+    };
+    ["pointerup", "pointercancel"].forEach((t) => this.plot.addEventListener(t, lift));
+    this.plot.addEventListener("pointerleave", (ev) => {
+      lift(ev);
+      if (ev.pointerType === "mouse") { this.hoverT = null; this.requestDraw(); }
+    });
+    // Safari's own pinch would zoom the whole page instead
+    this.plot.addEventListener("gesturestart", (ev) => ev.preventDefault());
+    // computers: trackpad pinch (ctrl + wheel) anywhere, plain wheel in full screen
+    this.plot.addEventListener("wheel", (ev) => {
+      if (!ev.ctrlKey && !this.card.classList.contains("big")) return; // let the page scroll
+      ev.preventDefault();
+      const g = this.geom;
+      if (!g) return;
+      const x = rel(ev);
+      this.zoomTo(g.tAt(x), (g.t1 - g.t0) * Math.exp(ev.deltaY * 0.01), x);
+    }, { passive: false });
   }
 
-  set(series, span, message = "") {
+  // Zoom so the moment tc sits at pixel cx and the window is `width` ms wide
+  zoomTo(tc, width, cx) {
+    const g = this.geom, f = this.full;
+    if (!g || !f) return;
+    const total = f.t1 - f.t0;
+    width = Math.min(Math.max(width, f.minWidth), total);
+    let t0 = tc - ((cx - g.padL) / g.plotW) * width;
+    t0 = Math.min(Math.max(t0, f.t0), f.t1 - width);
+    this.view = width >= total * 0.999 ? null : { t0, t1: t0 + width };
+    this.requestDraw();
+  }
+
+  resetZoom() {
+    this.view = null;
+    this.requestDraw();
+  }
+
+  requestDraw() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => { this.frame = null; this.draw(); });
+  }
+
+  set(series, span, { message = "", note = "", key = "", pauses = [], gapMs = 0 } = {}) {
     this.series = series.filter((s) => s.points.length);
-    if (span !== this.span) this.hoverT = null;
+    this.pauses = pauses;  // [[fromMs, toMs]] with no trading: shaded, line broken
+    this.gapMs = gapMs;    // break a line where points are further apart than this
+    if (key !== this.key) { this.hoverT = null; this.view = null; } // new range or coin: start unzoomed
+    this.key = key;
     this.span = span;
     this.message = message;
+    this.note = note;
     this.draw();
   }
 
   draw() {
     const w = this.plot.clientWidth, h = this.plot.clientHeight;
-    const all = this.series.flatMap((s) => s.points);
-    this.msg.textContent = all.length ? "" : this.message || "Loading…";
-    if (!w || !h || !all.length) {
+    const full = this.series.flatMap((s) => s.points);
+    this.msg.textContent = full.length ? "" : this.message || "Loading…";
+    if (!w || !h || !full.length) {
       this.svg.innerHTML = ""; this.tip.hidden = true; this.geom = null; this.head("", "");
+      this.renderNote();
       this.renderHints([], null);
       return;
     }
+
+    // whole data range, and the part on screen (all of it unless zoomed)
+    const T0 = Math.min(...full.map((p) => p[0]), ...this.pauses.map((pz) => pz[0]));
+    const T1 = Math.max(...full.map((p) => p[0]));
+    const most = Math.max(...this.series.map((s) => s.points.length));
+    this.full = { t0: T0, t1: T1, minWidth: ((T1 - T0) * 6) / Math.max(most, 6) }; // at least ~6 points
+    if (this.view && (this.view.t1 > T1 || this.view.t0 < T0)) {
+      const width = Math.min(this.view.t1 - this.view.t0, T1 - T0); // live data moved: stay in bounds
+      const t0 = Math.min(Math.max(this.view.t0, T0), T1 - width);
+      this.view = { t0, t1: t0 + width };
+    }
+    const v0 = this.view ? this.view.t0 : T0, v1 = this.view ? this.view.t1 : T1;
+    const inView = (pts) => {
+      if (!this.view) return pts;
+      let a = pts.findIndex((p) => p[0] >= v0);
+      if (a < 0) return pts.slice(-1);
+      let b = pts.length - 1;
+      while (b > a && pts[b][0] > v1) b--;
+      return pts.slice(Math.max(0, a - 1), b + 2); // one extra point each side so lines reach the edges
+    };
+    const vis = this.series.map((s) => ({ ...s, points: inView(s.points) }));
+    this.vis = vis;
+    const all = vis.flatMap((s) => s.points.filter((p) => p[0] >= v0 && p[0] <= v1));
+    if (!all.length) all.push(...vis.flatMap((s) => s.points));
+    const viewSpan = this.view ? (v1 - v0) / 1000 : this.span;
+    // daily candles: show dates only, never a time of day
+    const s0 = this.series[0].points;
+    this.daily = s0.length > 1 && (s0.at(-1)[0] - s0[0][0]) / (s0.length - 1) >= 80_000_000;
+    this.viewSpan = viewSpan;
 
     const ys = all.map((p) => p[1]);
     let min = Math.min(...ys), max = Math.max(...ys);
@@ -446,10 +619,10 @@ class Chart {
     for (let v = Math.ceil(min / step) * step; v <= max + step * 1e-9; v += step) ticks.push(v);
     const padR = Math.max(...ticks.map((v) => label(v).length)) * 6.6 + 10;
     const padL = 2, padT = 10, padB = 20;
-    const t0 = Math.min(...all.map((p) => p[0])), t1 = Math.max(...all.map((p) => p[0]));
-    const x = (t) => padL + ((t - t0) / (t1 - t0 || 1)) * (w - padL - padR);
+    const t0 = v0, t1 = v1, plotW = w - padL - padR;
+    const x = (t) => padL + ((t - t0) / (t1 - t0 || 1)) * plotW;
     const y = (v) => padT + (1 - (v - min) / (max - min)) * (h - padT - padB);
-    this.geom = { t0, t1, tAt: (px) => t0 + ((px - padL) / (w - padL - padR)) * (t1 - t0) };
+    this.geom = { t0, t1, padL, plotW, tAt: (px) => t0 + ((px - padL) / plotW) * (t1 - t0) };
 
     let out = "";
     for (const v of ticks) {
@@ -459,15 +632,36 @@ class Chart {
     }
     [t0, (t0 + t1) / 2, t1].forEach((t, i) => {
       const anchor = ["start", "middle", "end"][i];
-      out += `<text x="${i === 2 ? w - padR : x(t)}" y="${h - 5}" text-anchor="${anchor}" class="axis">${fmtTick(t, this.span)}</text>`;
+      out += `<text x="${i === 2 ? w - padR : x(t)}" y="${h - 5}" text-anchor="${anchor}" class="axis">${fmtTick(t, viewSpan)}</text>`;
     });
 
-    for (const s of this.series) {
+    // everything below is clipped to the plot area (zoomed lines run past the edges)
+    out += `<clipPath id="${this.uid}"><rect x="${padL}" y="0" width="${plotW}" height="${h - padB}"/></clipPath><g clip-path="url(#${this.uid})">`;
+    for (const [a, b] of this.pauses) {
+      if (b < t0 || a > t1) continue;
+      const xa = Math.max(padL, x(a)), xb = Math.min(w - padR, x(b));
+      out += `<rect x="${xa}" y="${padT}" width="${Math.max(0, xb - xa)}" height="${h - padT - padB}" class="pause"/>`;
+      if (xb - xa > 90) out += `<text x="${(xa + xb) / 2}" y="${h / 2}" text-anchor="middle" class="pause-label">No trading on Coinbase</text>`;
+    }
+    // split a line where the data has a big hole, so no fake straight line is drawn across it
+    const segments = (pts) => {
+      const segs = [[]];
+      pts.forEach((p, i) => {
+        if (i && this.gapMs && p[0] - pts[i - 1][0] > this.gapMs) segs.push([]);
+        segs.at(-1).push(p);
+      });
+      return segs;
+    };
+    for (const s of vis) {
       // price chart: green if up over the range, red if down (follows live trades)
       if (this.kind === "price") s.color = s.points.at(-1)[2] >= s.points[0][2] ? "#2ea043" : "#f85149";
-      const d = s.points.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+      const segs = segments(s.points);
+      const d = segs.map((seg) => seg.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("")).join("");
       if (this.kind === "price") {
-        out += `<path d="${d}L${x(s.points.at(-1)[0])},${h - padB}L${x(s.points[0][0])},${h - padB}Z" fill="${s.color}" opacity="0.12"/>`;
+        for (const seg of segs) {
+          const sd = seg.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+          out += `<path d="${sd}L${x(seg.at(-1)[0])},${h - padB}L${x(seg[0][0])},${h - padB}Z" fill="${s.color}" opacity="0.12"/>`;
+        }
       }
       out += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width || 2}" stroke-linejoin="round"/>`;
       if (s.points.length === 1) out += `<circle cx="${x(s.points[0][0])}" cy="${y(s.points[0][1])}" r="3" fill="${s.color}"/>`;
@@ -475,7 +669,7 @@ class Chart {
 
     // Fibonacci + signals on the focus line
     let hints = [];
-    const fs = this.focus(this.series);
+    const fs = this.focus(vis);
     if (fs && fs.points.length >= 5 && (tools.fib || tools.sig)) {
       const a = analyze(fs.points);
       const toPrice = (v) => (this.kind === "price" ? v : fs.base * (1 + v / 100));
@@ -491,7 +685,13 @@ class Chart {
       if (tools.sig) {
         if (a.fast) {
           for (const [ma, cls] of [[a.fast, "ma-fast"], [a.slow, "ma-slow"]]) {
-            const d = ma.map((v, i) => (v == null ? "" : `${ma[i - 1] == null ? "M" : "L"}${X(i).toFixed(1)},${y(v).toFixed(1)}`)).join("");
+            const pts = fs.points;
+            const d = ma.map((v, i) => {
+              if (v == null) return "";
+              // restart the average line after a gap in the data (e.g. a trading pause)
+              const gap = this.gapMs && i && pts[i][0] - pts[i - 1][0] > this.gapMs;
+              return `${ma[i - 1] == null || gap ? "M" : "L"}${X(i).toFixed(1)},${y(v).toFixed(1)}`;
+            }).join("");
             out += `<path d="${d}" class="${cls}"/>`;
           }
           for (const c of a.crosses) {
@@ -510,13 +710,15 @@ class Chart {
             `<text x="${(X(p.a) + X(p.b)) / 2}" y="${top ? Math.max(12, y(lvl) - 18) : Math.min(h - padB - 4, y(lvl) + 28)}" text-anchor="middle" class="pat ${top ? "down" : "up"}">${top ? "M double top" : "W double bottom"}</text>`;
         }
       }
-      hints = buildHints(a, fs.points, toPrice, this.span, fs.name);
+      hints = buildHints(a, fs.points, toPrice, viewSpan, fs.name);
     }
+    out += `</g>`;
     this.renderHints(hints, fs);
+    this.renderNote();
 
     // tapped / hovered point: dot on each line + box with price and time
     if (this.hoverT != null) {
-      const hits = this.series.map((s) => ({ s, p: nearest(s.points, this.hoverT) }));
+      const hits = vis.map((s) => ({ s, p: nearest(s.points, this.hoverT) }));
       const hx = x(hits[0].p[0]);
       out += `<line x1="${hx}" x2="${hx}" y1="${padT}" y2="${h - padB}" class="cursor"/>`;
       for (const { s, p } of hits) {
@@ -533,12 +735,12 @@ class Chart {
   }
 
   showTip(hits, hx, w) {
-    const when = fmtFull(hits[0].p[0], this.span);
+    const when = fmtFull(hits[0].p[0], this.daily ? Infinity : this.viewSpan);
     let body;
     if (this.kind === "price") {
       const p = hits[0].p, first = hits[0].s.points[0][2];
       const pct = ((p[2] - first) / first) * 100, t = trend(pct);
-      body = `<b class="tip-price">${fmtPrice(p[2])}</b><span class="${t.cls}">${t.arrow} ${fmtPct(pct)} in range</span>`;
+      body = `<b class="tip-price">${fmtPrice(p[2])}</b><span class="${t.cls}">${t.arrow} ${fmtPct(pct)} ${this.view ? "in view" : "in range"}</span>`;
     } else {
       body = hits
         .slice().sort((a, b) => b.p[1] - a.p[1])
@@ -557,14 +759,15 @@ class Chart {
   }
 
   headline() {
-    if (!this.series.length) return;
+    if (!this.vis || !this.vis.length) return;
     if (this.kind === "price") {
-      const prices = this.series[0].points.map((p) => p[2]);
+      const prices = this.vis[0].points.filter((p) => p[0] >= this.geom.t0 && p[0] <= this.geom.t1).map((p) => p[2]);
+      if (!prices.length) return;
       const pct = ((prices.at(-1) - prices[0]) / prices[0]) * 100, t = trend(pct);
       this.head(`Low ${fmtPrice(Math.min(...prices))} · High ${fmtPrice(Math.max(...prices))}`,
         `<span class="${t.cls}">${t.arrow} ${fmtPct(pct)}</span>`);
     } else {
-      this.head("% change over range", `${fmtTick(this.geom.t0, this.span)} → ${fmtTick(this.geom.t1, this.span)}`);
+      this.head("% change over range", `${fmtTick(this.geom.t0, this.viewSpan)} → ${fmtTick(this.geom.t1, this.viewSpan)}`);
     }
   }
 
@@ -580,6 +783,15 @@ class Chart {
         <div><b>${escapeHtml(h.title)}</b><p>${escapeHtml(h.text)}</p></div>
       </div>`).join("") +
       `<p class="hint-note">Classic chart-reading signals, the same ones taught for stocks. They show what traders watch, not what will happen. Not financial advice.</p>`;
+  }
+
+  renderNote() {
+    const parts = [];
+    if (this.view) parts.push("🔍 Zoomed in · double-tap or tap here to reset");
+    else if (this.note) parts.push(this.note);
+    this.noteEl.hidden = !parts.length;
+    this.noteEl.textContent = parts.join(" ");
+    this.noteEl.classList.toggle("zoomed", !!this.view);
   }
 
   head(left, right) {
@@ -700,7 +912,7 @@ function renderStats() {
 async function loadMarket() {
   const id = coin;
   try {
-    const raw = await getJson(`${API}/${id}-USD/stats`);
+    const raw = await cbJson(`${API}/${id}-USD/stats`);
     const stats = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, Number(v)]));
     const series = {};
     for (const key of ["24h", "14d", "30d", "1y"]) {
@@ -728,11 +940,35 @@ async function loadPriceChart() {
     const pts = await getSeries(id, key);
     if (key !== priceRange || id !== coin) return;
     const points = pts.map(([t, p]) => [t, p, p]);
-    const up = points.length && points.at(-1)[2] >= points[0][2];
-    priceChart.set([{ name: coinInfo(id).name, color: up ? "#2ea043" : "#f85149", points }], range(key).span,
-      key === "1m" ? "No trades yet in this minute" : "No data");
+    const r = range(key), name = coinInfo(id).name;
+    const pauses = pts.pauses || [];
+    let span = r.span;
+    const notes = [];
+    if (points.length) {
+      const first = pauses.length ? Math.min(points[0][0], pauses[0][0]) : points[0][0];
+      if (key === "all") {
+        span = (Date.now() - first) / 1000;
+        notes.push(`All of ${name}'s Coinbase history, since ${fmtDate(first)}`);
+      } else if (r.gran >= 86_400 && first > Date.now() - r.span * 1000 * 0.95) {
+        notes.push(`Coinbase data for ${name} starts ${fmtDate(first)}`); // coin is younger than the range
+      }
+      for (const [a, b] of pauses) {
+        // a pause that began before this range: only its end date is meaningful here
+        const startsBefore = key !== "all" && a <= Date.now() - r.span * 1000 + 2 * 86_400_000;
+        notes.push(startsBefore
+          ? `${name} trading on Coinbase was paused until ${fmtDate(b)}`
+          : `Coinbase paused ${name} trading ${fmtDate(a)} – ${fmtDate(b)}`);
+      }
+    }
+    priceChart.set([{ name, color: "#2ea043", points }], span, {
+      message: key === "1m" ? "No trades yet in this minute" : "No data",
+      note: notes.join(" · "), key: `${id}:${key}`,
+      pauses, gapMs: r.gran >= 21_600 ? 7 * 86_400_000 : 0,
+    });
   } catch (e) {
-    if (key === priceRange && id === coin) priceChart.set([], range(key).span, `Chart unavailable (${e.message}). Retrying…`);
+    if (key === priceRange && id === coin) {
+      priceChart.set([], range(key).span, { message: `Chart unavailable (${e.message}). Retrying…`, key: `${id}:${key}` });
+    }
   } finally {
     if (key === priceRange && id === coin) priceChart.el.classList.remove("loading");
   }
@@ -915,7 +1151,7 @@ async function loadCompare() {
   const coins = COINS.filter((c) => selected.has(c.id));
   if (!coins.length) {
     compareFailed = [];
-    compareChart.set([], range(key).span, "Tap one or more coins above to compare them.");
+    compareChart.set([], range(key).span, { message: "Tap one or more coins above to compare them.", key });
     return;
   }
   compareChart.el.classList.add("loading");
@@ -923,22 +1159,54 @@ async function loadCompare() {
     coins.map(async (c) => {
       try {
         const pts = await getSeries(c.id, key);
-        if (!pts.length) return null;
-        const base = pts[0][1];
-        return {
-          id: c.id, name: c.name, color: c.color, base,
-          width: c.id === coin ? 3 : 2, // your main coin drawn a bit thicker
-          points: pts.map(([t, p]) => [t, ((p - base) / base) * 100, p]),
-        };
+        return pts.length ? { c, pts } : null;
       } catch {
-        return { id: c.id, name: c.name, error: true };
+        return { c, error: true };
       }
     })
   );
   if (token !== compareToken) return; // a newer request replaced this one
   compareChart.el.classList.remove("loading");
-  compareFailed = results.filter((r) => r && r.error).map((r) => r.name);
-  compareChart.set(results.filter((r) => r && !r.error), range(key).span, "No data yet. Retrying…");
+  compareFailed = results.filter((r) => r && r.error).map((r) => r.c.name);
+  const ok = results.filter((r) => r && !r.error);
+
+  // Coins listed later have less history: start every line on the first day they all have data,
+  // so the % comparison is fair
+  const r = range(key);
+  let note = "", span = r.span;
+  const series = [];
+  if (ok.length) {
+    const firsts = ok.map((o) => o.pts[0][0]);
+    // first moment every coin has a real (traded) price; repeat because a coin may resume after a pause
+    let start = Math.max(...firsts), who = firsts.indexOf(start);
+    for (let k = 0; k < 3; k++) {
+      const next = ok.map((o) => (o.pts.find((p) => p[0] >= start - r.gran * 500) || o.pts.at(-1))[0]);
+      const m = Math.max(...next);
+      if (m <= start + r.gran * 500) break;
+      start = m;
+      who = next.indexOf(m);
+    }
+    const trimmed = start > Math.min(...firsts) + Math.max(r.gran * 2000, 5000);
+    for (const { c, pts } of ok) {
+      const kept = trimmed ? pts.filter((p) => p[0] >= start - r.gran * 500) : pts;
+      if (!kept.length) continue;
+      const base = kept[0][1];
+      series.push({
+        id: c.id, name: c.name, color: c.color, base,
+        width: c.id === coin ? 3 : 2, // your main coin drawn a bit thicker
+        points: kept.map(([t, p]) => [t, ((p - base) / base) * 100, p]),
+      });
+    }
+    if (key === "all") span = (Date.now() - start) / 1000;
+    if (trimmed) {
+      const late = ok[who];
+      const resumed = (late.pts.pauses || []).some(([a, b]) => Math.abs(b - start) < 3 * 86_400_000) && late.pts[0][0] < start - 86_400_000;
+      note = `Starts ${fmtDate(start)}, when ${late.c.name} ${resumed ? "trading resumed" : "was listed"} on Coinbase, so all lines start together`;
+    } else if (key === "all") {
+      note = `All Coinbase history, since ${fmtDate(start)}`;
+    }
+  }
+  compareChart.set(series, span, { message: "No data yet. Retrying…", note, key, gapMs: r.gran >= 21_600 ? 7 * 86_400_000 : 0 });
 }
 
 function renderLegend(hoverT) {
@@ -988,7 +1256,7 @@ function selectCoin(id) {
   $("price-now").textContent = currentPrice ? fmtPrice(currentPrice) : "--";
   $("changes").innerHTML = `<span class="meta">Loading ${escapeHtml(coinInfo(id).name)}…</span>`;
   $("stats").innerHTML = "";
-  priceChart.set([], range(priceRange).span, "Loading…");
+  priceChart.set([], range(priceRange).span, { message: "Loading…", key: `${id}:${priceRange}` });
   renderMainPicker();
   renderNews();
   loadMarket();

@@ -451,3 +451,21 @@ body.no-scroll { overflow: hidden; }
 .hint-icon.flat { color: var(--muted); background: rgba(139, 148, 158, 0.15); }
 .hint-icon.fib { color: #d4a72c; background: rgba(212, 167, 44, 0.15); font-size: 1.1rem; }
 .hint-note { color: var(--muted); font-size: 0.75rem; margin: 2px 0 0; }
+
+/* note under the chart title: data start date, or the zoom reset */
+.chart-note {
+  align-self: flex-start;
+  margin: -2px 4px 4px;
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: default;
+}
+.chart-note[hidden] { display: none; }
+.chart-note.zoomed { background: rgba(88, 166, 255, 0.15); color: var(--accent); cursor: pointer; }
+.plot .pause { fill: var(--muted); opacity: 0.1; }
+.plot .pause-label { fill: var(--muted); font-size: 11px; }

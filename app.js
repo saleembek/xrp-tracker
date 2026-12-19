@@ -343,20 +343,91 @@ function analyze(points) {
     crosses: crosses.slice(-2), rsi: rsi(ys) };
 }
 
+// How far ahead a reading on this time frame is meant for
+function horizon(span) {
+  const h = span / 3600;
+  if (h <= 0.6) return "the next few minutes";
+  if (h <= 5) return "the next hour or so";
+  if (h <= 30) return "the next several hours";
+  if (h <= 24 * 15) return "the next few days";
+  if (h <= 24 * 45) return "the next week or two";
+  if (h <= 24 * 120) return "the next few weeks";
+  return "the coming months";
+}
+
+// Adds up every signal into one call: what the chart is leaning toward next, and why
+function buildOutlook(a, points, toPrice, span, coinName) {
+  const last = a.ys.length - 1, y = a.ys[last], n = a.ys.length;
+  const why = [];
+  let score = 0;
+  const add = (pts, text) => { score += pts; why.push((pts > 0 ? "▲ " : pts < 0 ? "▼ " : "• ") + text); };
+
+  if (a.trend === "up") add(2, "Higher highs and higher lows: the trend is up.");
+  else if (a.trend === "down") add(-2, "Lower highs and lower lows: the trend is down.");
+  else add(0, "No clear trend yet: price is moving in a range.");
+
+  const p = a.patterns.at(-1);
+  if (p) {
+    const neck = a.ys[p.mid], top = p.type === "top";
+    const edge = top ? Math.max(a.ys[p.a], a.ys[p.b]) : Math.min(a.ys[p.a], a.ys[p.b]);
+    if (top && y > edge + a.rng * 0.06) add(1, `Old double top (M) failed: price rose back above ${fmtPrice(toPrice(edge))}.`);
+    else if (!top && y < edge - a.rng * 0.06) add(-1, `Old double bottom (W) failed: price fell below ${fmtPrice(toPrice(edge))}.`);
+    else if (top && y < neck) add(-2, `Double top (M) confirmed: price broke below ${fmtPrice(toPrice(neck))}.`);
+    else if (top) add(-1, `Double top (M) forming: a break below ${fmtPrice(toPrice(neck))} would confirm it.`);
+    else if (y > neck) add(2, `Double bottom (W) confirmed: price broke above ${fmtPrice(toPrice(neck))}.`);
+    else add(1, `Double bottom (W) forming: a break above ${fmtPrice(toPrice(neck))} would confirm it.`);
+  }
+
+  if (a.fast && a.slow && a.fast[last] != null && a.slow[last] != null) {
+    const above = a.fast[last] > a.slow[last];
+    const c = a.crosses.at(-1), fresh = c && last - c.i <= n * 0.2;
+    if (fresh) add(c.type === "bull" ? 1.5 : -1.5, `Fresh ${c.type === "bull" ? "bullish" : "bearish"} moving-average cross: momentum just turned ${c.type === "bull" ? "up" : "down"}.`);
+    else add(above ? 1 : -1, `Fast average is ${above ? "above" : "below"} the slow one: short-term momentum is ${above ? "up" : "down"}.`);
+  }
+
+  if (a.rsi != null) {
+    const r = Math.round(a.rsi);
+    if (r >= 70) add(-1, `RSI ${r} is overbought: a pause or pullback is common from here.`);
+    else if (r <= 30) add(1, `RSI ${r} is oversold: a bounce is common from here.`);
+  }
+
+  // nearest levels above and below: Fibonacci lines and confirmed swing highs/lows
+  const lv = [...a.fib.map((l) => l.y), ...a.piv.map((q) => a.ys[q.i]), a.hi, a.lo];
+  // the level to hold is the closest one; a target has to be a real move away (8% of the chart's range)
+  const near = a.rng * 0.015, far = a.rng * 0.08;
+  const dn = (d) => lv.filter((v) => v < y - d).sort((m, k) => k - m)[0];
+  const upL = (d) => lv.filter((v) => v > y + d).sort((m, k) => m - k)[0];
+  let below = dn(near), above = upL(near);
+  if (score >= 2) above = upL(far);
+  else if (score <= -2) below = dn(far);
+  const F = (v) => fmtPrice(toPrice(v));
+
+  const when = horizon(span);
+  let icon, cls, title, text;
+  if (score >= 2) {
+    icon = "▲"; cls = "up"; title = `Leaning bullish for ${when}`;
+    text = above != null
+      ? `Signals point up. If ${coinName} holds above ${below != null ? F(below) : "its recent low"}, the next level traders expect is ${F(above)}.`
+      : `Signals point up and ${coinName} is at the top of this chart: a new high is in play${below != null ? `, with support at ${F(below)}` : ""}.`;
+  } else if (score <= -2) {
+    icon = "▼"; cls = "down"; title = `Leaning bearish for ${when}`;
+    text = below != null
+      ? `Signals point down. If ${coinName} stays below ${above != null ? F(above) : "its recent high"}, the next level traders expect is ${F(below)}.`
+      : `Signals point down and ${coinName} is at the bottom of this chart: a new low is in play${above != null ? `, with resistance at ${F(above)}` : ""}.`;
+  } else {
+    icon = "↔"; cls = "flat"; title = `Mixed signals for ${when}`;
+    text = `No strong lean either way.${above != null ? ` A move above ${F(above)} would turn it bullish` : ""}${above != null && below != null ? ";" : ""}${below != null ? ` a drop below ${F(below)} would turn it bearish` : ""}.`;
+  }
+  return { icon, cls, title, text, why, outlook: true, t: points[last][0] };
+}
+
 // Plain-English hints for what was found. toPrice turns a chart value into a price.
 function buildHints(a, points, toPrice, span, coinName) {
   const P = (i) => fmtPrice(points[i][2]);
   const T = (i) => fmtTick(points[i][0], span);
   const last = a.ys.length - 1, lastY = a.ys[last];
   const hints = [];
-
-  if (tools.sig) {
-    hints.push(a.trend === "up"
-      ? { icon: "↗", cls: "up", title: "Uptrend", text: "Higher highs and higher lows on this time frame: buyers are in control." }
-      : a.trend === "down"
-        ? { icon: "↘", cls: "down", title: "Downtrend", text: "Lower highs and lower lows on this time frame: sellers are in control." }
-        : { icon: "↔", cls: "flat", title: "Sideways", text: `No clear direction. ${coinName} is moving between ${fmtPrice(toPrice(a.lo))} and ${fmtPrice(toPrice(a.hi))}.` });
-  }
+  if (tools.sig) hints.push(buildOutlook(a, points, toPrice, span, coinName));
 
   if (tools.fib) {
     const near = a.fib.filter((l) => l.r > 0 && l.r < 1)
@@ -778,9 +849,9 @@ class Chart {
       (fs && this.kind === "pct" && (tools.fib || tools.sig) ? `<span class="tools-for">on ${escapeHtml(fs.name)}</span>` : "");
     if (!hints.length) { this.hintsEl.innerHTML = ""; return; }
     this.hintsEl.innerHTML = hints.map((h) =>
-      `<div class="hint ${h.t ? "tap" : ""}" ${h.t ? `data-t="${h.t}" role="button" tabindex="0"` : ""}>
+      `<div class="hint ${h.t ? "tap" : ""} ${h.outlook ? "outlook " + h.cls : ""}" ${h.t ? `data-t="${h.t}" role="button" tabindex="0"` : ""}>
         <span class="hint-icon ${h.cls}">${h.icon}</span>
-        <div><b>${escapeHtml(h.title)}</b><p>${escapeHtml(h.text)}</p></div>
+        <div><b>${escapeHtml(h.title)}</b><p>${escapeHtml(h.text)}</p>${h.why ? `<ul>${h.why.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}</div>
       </div>`).join("") +
       `<p class="hint-note">Classic chart-reading signals, the same ones taught for stocks. They show what traders watch, not what will happen. Not financial advice.</p>`;
   }

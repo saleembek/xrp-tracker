@@ -387,7 +387,6 @@ body.no-scroll { overflow: hidden; }
 .chart-card.big .plot { touch-action: none; } /* in full screen, dragging only moves the dot */
 .chart-card.big .expand { font-size: 0.9rem; }
 .chart-card.big .legend { flex: none; max-height: 35vh; overflow-y: auto; }
-.hint { margin-top: 6px; }
 
 /* ---------- Fibonacci + signals ---------- */
 .tools { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; flex-wrap: wrap; }
@@ -469,3 +468,10 @@ body.no-scroll { overflow: hidden; }
 .chart-note.zoomed { background: rgba(88, 166, 255, 0.15); color: var(--accent); cursor: pointer; }
 .plot .pause { fill: var(--muted); opacity: 0.1; }
 .plot .pause-label { fill: var(--muted); font-size: 11px; }
+
+/* Outlook: the combined call at the top of the hints */
+.hint.outlook { border-width: 2px; }
+.hint.outlook.up { border-color: var(--up); background: rgba(46, 160, 67, 0.08); }
+.hint.outlook.down { border-color: var(--down); background: rgba(248, 81, 73, 0.08); }
+.hint.outlook b { font-size: 1rem; }
+.hint.outlook ul { margin: 6px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 0.8rem; line-height: 1.45; }

@@ -27,18 +27,15 @@
         <div id="changes" class="changes"></div>
       </div>
 
-      <div class="range" id="price-range">
-        <button class="range-btn active" data-days="1">24H</button>
-        <button class="range-btn" data-days="7">7D</button>
-        <button class="range-btn" data-days="14">14D</button>
-        <button class="range-btn" data-days="30">30D</button>
-        <button class="range-btn" data-days="365">1Y</button>
+      <div class="chart-card" id="price-card">
+        <div class="range" id="price-range"></div>
+        <div id="chart" class="chart"></div>
       </div>
-      <div id="chart" class="chart"></div>
+      <p class="meta hint">Tap or drag on a chart to see the price and time. ⤢ opens it full screen.</p>
 
       <div id="stats" class="stats"></div>
 
-      <p class="meta">All prices from Coinbase: live price on every trade, changes and charts every 60s. Last update <span id="updated">--</span></p>
+      <p class="meta">All prices from Coinbase: live price on every trade, short charts (1m to 4H) move with every trade. Last update <span id="updated">--</span></p>
     </section>
 
     <!-- NEWS TAB -->
@@ -56,17 +53,12 @@
       <p class="meta">Tap coins to add or remove them. Lines show % change from the start of the range, so coins with very different prices can share one chart.</p>
       <div id="coin-picker" class="coin-picker"></div>
 
-      <div class="range" id="compare-range">
-        <button class="range-btn" data-days="1">24H</button>
-        <button class="range-btn active" data-days="7">7D</button>
-        <button class="range-btn" data-days="14">14D</button>
-        <button class="range-btn" data-days="30">30D</button>
-        <button class="range-btn" data-days="365">1Y</button>
+      <div class="chart-card" id="compare-card">
+        <div class="range" id="compare-range"></div>
+        <div id="compare-chart" class="chart compare-chart"></div>
+        <div id="compare-legend" class="legend"></div>
       </div>
-
-      <div id="compare-chart" class="chart compare-chart"></div>
-      <div id="compare-legend" class="legend"></div>
-      <p class="meta">Tap or drag on the chart to see each coin at that moment.</p>
+      <p class="meta hint">Tap or drag on the chart to see every coin at that moment. ⤢ opens it full screen.</p>
     </section>
   </main>
 

@@ -63,7 +63,7 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
 .down { color: var(--down); }
 .flat { color: var(--muted); }
 
-.range { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 8px; }
+.range { display: flex; flex-wrap: wrap; gap: 6px; margin: 16px 0 8px; }
 .range-btn {
   padding: 6px 14px;
   border-radius: 20px;
@@ -83,7 +83,6 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
   display: flex;
   flex-direction: column;
 }
-.chart svg { width: 100%; flex: 1; min-height: 0; display: block; }
 .chart-head {
   display: flex;
   justify-content: space-between;
@@ -276,12 +275,6 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
 .coin-btn[disabled] { cursor: default; opacity: 1; }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 
-.compare-chart { height: 300px; }
-.compare-chart svg { touch-action: pan-y; cursor: crosshair; }
-.compare-chart .grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
-.compare-chart .zero { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
-.compare-chart .axis { fill: var(--muted); font-size: 13px; }
-.compare-chart .cursor { stroke: var(--text); stroke-width: 1; opacity: 0.6; }
 
 .legend { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .legend-row {
@@ -315,3 +308,83 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
 }
 .coin-row .dot { display: none; }
 .coin-row[hidden] { display: none; }
+
+/* ---------- charts (price + compare share these) ---------- */
+.range-btn { padding: 6px 10px; min-width: 42px; font-size: 0.85rem; }
+.chart { height: 260px; }
+.compare-chart { height: 320px; }
+.chart-head { align-items: center; }
+.chart-head .h-right { margin-left: auto; }
+.expand {
+  width: 32px;
+  height: 32px;
+  margin-left: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 1rem;
+  cursor: pointer;
+}
+.expand:hover { border-color: var(--accent); }
+.plot { position: relative; flex: 1; min-height: 0; touch-action: pan-y; cursor: crosshair; }
+.plot svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.plot .grid { stroke: var(--border); stroke-width: 1; }
+.plot .zero { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; }
+.plot .axis { fill: var(--muted); font-size: 11px; }
+.plot .cursor { stroke: var(--text); stroke-width: 1; opacity: 0.5; stroke-dasharray: 3 3; }
+.plot-msg {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 0.9rem;
+  pointer-events: none;
+  text-align: center;
+  padding: 0 16px;
+}
+.plot-msg:empty { display: none; }
+
+/* box with price and time next to the tapped dot */
+.tip {
+  position: absolute;
+  top: 6px;
+  z-index: 2;
+  min-width: 140px;
+  max-width: 260px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(13, 17, 23, 0.94);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  font-size: 0.8rem;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tip[hidden] { display: none; }
+.tip-when { color: var(--muted); font-size: 0.75rem; }
+.tip-price { font-size: 1.1rem; }
+.tip-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto; gap: 6px; align-items: center; }
+.tip-row .dot { width: 8px; height: 8px; }
+
+/* full-screen chart */
+body.no-scroll { overflow: hidden; }
+.chart-card.big {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: var(--bg);
+  padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.chart-card.big .range { margin-top: 0; }
+.chart-card.big .chart { flex: 1; height: auto; min-height: 260px; }
+.chart-card.big .plot { touch-action: none; } /* in full screen, dragging only moves the dot */
+.chart-card.big .expand { font-size: 0.9rem; }
+.chart-card.big .legend { flex: none; max-height: 35vh; overflow-y: auto; }
+.hint { margin-top: 6px; }

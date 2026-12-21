@@ -158,15 +158,60 @@ function cbPump() {
     const job = cbQueue.shift();
     cbActive++;
     cbStarted.push(now);
-    getJson(job.url)
-      .catch(async (e) => { // one retry if Coinbase says slow down
+    const direct = Date.now() < backupUntil
+      ? Promise.reject(new Error("backup"))  // Coinbase was just down: go straight to the backup for a while
+      : getJson(job.url).catch(async (e) => { // one retry if Coinbase says slow down
         if (!/429/.test(e.message)) throw e;
         await new Promise((r) => setTimeout(r, 1200));
         return getJson(job.url);
+      });
+    direct
+      .then((d) => { if (usingBackup && Date.now() >= backupUntil) setBackup(false); return d; })
+      .catch((e) => {
+        // Coinbase down (maintenance, 5xx, no connection): same data from Binance's public market data
+        if (/HTTP 4\d\d/.test(e.message) && !/HTTP 429/.test(e.message)) throw e; // a bad request: backup won't help
+        return binanceAsCoinbase(job.url).then((d) => {
+          if (!usingBackup || Date.now() >= backupUntil) backupUntil = Date.now() + 120_000; // try Coinbase again in 2 min
+          setBackup(true);
+          return d;
+        }, () => { throw e; });
       })
       .then(job.resolve, job.reject)
       .finally(() => { cbActive--; cbPump(); });
   }
+}
+
+// ---------- backup source: Binance public market data, answered in Coinbase's format ----------
+const BINANCE = "https://data-api.binance.vision/api/v3";
+const BN_INTERVAL = { 60: "1m", 300: "5m", 3600: "1h", 21600: "6h", 86400: "1d" };
+let usingBackup = false, backupUntil = 0;
+async function binanceAsCoinbase(url) {
+  const u = new URL(url);
+  const [, , product, what] = u.pathname.split("/");
+  const sym = product.replace("-USD", "USDT"); // USDT is a dollar stablecoin: within ~1% of USD
+  if (what === "candles") {
+    const g = +u.searchParams.get("granularity");
+    const k = await getJson(`${BINANCE}/klines?symbol=${sym}&interval=${BN_INTERVAL[g]}` +
+      `&startTime=${Date.parse(u.searchParams.get("start"))}&endTime=${Date.parse(u.searchParams.get("end"))}&limit=1000`);
+    return k.map((x) => [x[0] / 1000, +x[3], +x[2], +x[1], +x[4], +x[5]]).reverse(); // [time, low, high, open, close, volume]
+  }
+  if (what === "stats") {
+    const t = await getJson(`${BINANCE}/ticker/24hr?symbol=${sym}`);
+    return { open: t.openPrice, high: t.highPrice, low: t.lowPrice, last: t.lastPrice, volume: t.volume };
+  }
+  if (what === "trades") {
+    const t = await getJson(`${BINANCE}/trades?symbol=${sym}&limit=1000`);
+    return t.map((x) => ({ time: new Date(x.time).toISOString(), price: x.price, size: x.qty })).reverse();
+  }
+  throw new Error("no backup for " + what);
+}
+function setBackup(on) {
+  if (on === usingBackup) return;
+  usingBackup = on;
+  const el = document.getElementById("source-note");
+  if (el) el.hidden = !on;
+  const src = document.getElementById("source");
+  if (src) src.textContent = on ? "Binance (backup while Coinbase is down)" : "Coinbase";
 }
 
 // ---------- Coinbase price history (cached) ----------

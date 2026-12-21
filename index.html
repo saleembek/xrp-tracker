@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Crypto Tracker</title>
-  <link rel="stylesheet" href="style.css?v=202612191632">
+  <link rel="stylesheet" href="style.css?v=202612211823">
 </head>
 <body>
   <header>
@@ -21,6 +21,7 @@
   <main>
     <!-- PRICE TAB -->
     <section id="price" class="panel active" role="tabpanel">
+      <p id="source-note" class="source-note" hidden>⚠ Coinbase is down right now, so prices and charts are coming from Binance. The app switches back by itself.</p>
       <div class="price-card">
         <div class="label"><span id="coin-label">XRP / USD</span> <span id="live" class="live off">● connecting…</span></div>
         <div id="price-now" class="price">--</div>
@@ -36,7 +37,7 @@
 
       <div id="stats" class="stats"></div>
 
-      <p class="meta">All prices from Coinbase: live price on every trade, short charts (1m to 4H) move with every trade. Last update <span id="updated">--</span></p>
+      <p class="meta">Prices from <span id="source">Coinbase</span>: live price on every trade, short charts (1m to 4H) move with every trade. Last update <span id="updated">--</span></p>
     </section>
 
     <!-- NEWS TAB -->
@@ -63,6 +64,6 @@
     </section>
   </main>
 
-  <script src="app.js?v=202612191632"></script>
+  <script src="app.js?v=202612211823"></script>
 </body>
 </html>

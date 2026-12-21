@@ -533,3 +533,6 @@ body.no-scroll { overflow: hidden; }
 .chart.with-panel { height: 340px; }
 .compare-chart.with-panel { height: 400px; }
 .chart-card.big .chart.with-panel { height: auto; }
+.source-note { margin: 0 0 10px; padding: 8px 12px; border-radius: 10px; font-size: 0.82rem;
+  background: rgba(212, 167, 44, 0.12); border: 1px solid #d4a72c; color: #e3b341; }
+.source-note[hidden] { display: none; }

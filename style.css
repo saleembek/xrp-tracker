@@ -554,3 +554,17 @@ body.no-scroll { overflow: hidden; }
 .hint.outlook li .down { color: var(--down); }
 .hint-note { font-size: 0.72rem; }
 .fng-bar { margin: 4px 0 2px; }
+
+/* compact tap box */
+.tip { min-width: 0; max-width: 200px; padding: 4px 7px; gap: 1px; border-radius: 8px; font-size: 0.72rem; }
+.tip-when { font-size: 0.68rem; }
+.tip-price { font-size: 0.85rem; }
+.tip-row { gap: 4px; }
+.chart-note { font-size: 0.68rem; margin: -2px 2px 2px; padding: 1px 6px; }
+
+/* full screen = chart only */
+.chart-card.big { overflow: hidden; padding: max(8px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left)); }
+.chart-card.big .tools, .chart-card.big .hints, .chart-card.big .chart-note { display: none; }
+.chart-card.big .range { flex: none; margin-bottom: 6px; }
+.chart-card.big .chart, .chart-card.big .chart.with-panel { flex: 1; height: auto; min-height: 0; border: none; padding: 4px 0; }
+.chart-card.big .legend { max-height: 25vh; }

@@ -109,7 +109,8 @@ function fmtTick(ms, span) {
   if (span <= 3_600) return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", ...(span <= 300 ? { second: "2-digit" } : {}) });
   if (span <= 86_400) return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   if (span <= 2_592_000) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-  return d.toLocaleDateString("en-US", { month: "short", year: "2-digit" });
+  if (span <= 400 * 86_400) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return d.toLocaleDateString("en-US", { month: "short", year: "numeric" }); // "Dec 2016", never "Dec 16"
 }
 function fmtDate(ms) {
   return new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -641,6 +642,8 @@ function shortWhen(t, span, daily) {
   return daily || span > 31 * 86_400 ? day : `${day}, ${time}`;
 }
 
+const monthYear = (t) => new Date(t).toLocaleDateString([], { month: "short", year: "numeric" });
+
 // The readings: numbers only, one row per thing on (or under) the chart
 function buildReading(c, a, fs, toPrice) {
   const inView = fs.points.filter((p) => p[0] >= c.geom.t0 && p[0] <= c.geom.t1);
@@ -1110,12 +1113,12 @@ class Chart {
   }
 
   showTip(hits, hx, w) {
-    const when = fmtFull(hits[0].p[0], this.daily ? Infinity : this.viewSpan);
+    const when = shortWhen(hits[0].p[0], this.viewSpan, this.daily || this.viewSpan > 90 * 86_400);
     let body;
     if (this.kind === "price") {
       const p = hits[0].p, first = hits[0].s.points[0][2];
       const pct = ((p[2] - first) / first) * 100, t = trend(pct);
-      body = `<b class="tip-price">${fmtPrice(p[2])}</b><span class="${t.cls}">${t.arrow} ${fmtPct(pct)} ${this.view ? "in view" : "in range"}</span>`;
+      body = `<div><b class="tip-price">${fmtPrice(p[2])}</b> <span class="${t.cls}">${t.arrow}${fmtPct(pct).replace(/^[+-]/, "")}</span></div>`;
     } else {
       body = hits
         .slice().sort((a, b) => b.p[1] - a.p[1])
@@ -1424,20 +1427,17 @@ async function loadPriceChart() {
       const first = pauses.length ? Math.min(points[0][0], pauses[0][0]) : points[0][0];
       if (key === "all") {
         span = (Date.now() - first) / 1000;
-        notes.push(`All of ${name}'s history, since ${fmtDate(first)}`);
+        notes.push(`Since ${fmtDate(first)}`);
       } else if (r.gran >= 86_400 && first > Date.now() - r.span * 1000 * 0.95) {
-        notes.push(`${name} price data starts ${fmtDate(first)}`); // coin is younger than the range
+        notes.push(`Data from ${fmtDate(first)}`); // coin is younger than the range
       }
       for (const f of pts.fills || []) {
-        notes.push(`${fmtDate(f.a)} – ${fmtDate(f.b - 86_400_000)}: ${f.src} prices (${
-          f.why === "paused" ? `Coinbase had paused ${name}` : `before Coinbase listed ${name}`})`);
+        notes.push(`${f.src} ${monthYear(f.a)}–${monthYear(f.b - 86_400_000)}`);
       }
       for (const [a, b] of pauses) {
         // a pause that began before this range: only its end date is meaningful here
         const startsBefore = key !== "all" && a <= Date.now() - r.span * 1000 + 2 * 86_400_000;
-        notes.push(startsBefore
-          ? `${name} trading on Coinbase was paused until ${fmtDate(b)}`
-          : `Coinbase paused ${name} trading ${fmtDate(a)} – ${fmtDate(b)}`);
+        notes.push(startsBefore ? `No trades until ${monthYear(b)}` : `No trades ${monthYear(a)}–${monthYear(b)}`);
       }
     }
     priceChart.set([{ name, color: "#2ea043", points }], span, {
@@ -1717,12 +1717,12 @@ async function loadCompare() {
     if (trimmed) {
       const late = ok[who];
       const resumed = (late.pts.pauses || []).some(([a, b]) => Math.abs(b - start) < 3 * 86_400_000) && late.pts[0][0] < start - 86_400_000;
-      note = `Starts ${fmtDate(start)}, when ${late.c.name} ${resumed ? "trading resumed on Coinbase" : "price data begins"}, so all lines start together`;
+      note = `From ${fmtDate(start)} (${late.c.name} ${resumed ? "resumed" : "data starts"})`;
     } else if (key === "all") {
-      note = `All history, since ${fmtDate(start)}`;
+      note = `Since ${fmtDate(start)}`;
     }
-    const srcs = [...new Set(ok.flatMap((o) => (o.pts.fills || []).filter((f) => f.b > start).map((f) => `${o.c.name} from ${f.src}`)))];
-    if (srcs.length) note += `${note ? " · " : ""}Before Coinbase: ${srcs.join(", ")}`;
+    const srcs = [...new Set(ok.flatMap((o) => (o.pts.fills || []).filter((f) => f.b > start).map((f) => `${o.c.id}: ${f.src}`)))];
+    if (srcs.length) note += `${note ? " · " : ""}${srcs.join(", ")}`;
   }
   compareChart.set(series, span, { message: "No data yet. Retrying…", note, key, gapMs: r.gran >= 21_600 ? 7 * 86_400_000 : 0, gran: r.gran, rangeLabel: r.label });
 }

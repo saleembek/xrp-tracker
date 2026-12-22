@@ -211,7 +211,7 @@ function setBackup(on) {
   const el = document.getElementById("source-note");
   if (el) el.hidden = !on;
   const src = document.getElementById("source");
-  if (src) src.textContent = on ? "Binance (backup while Coinbase is down)" : "Coinbase";
+  if (src) src.textContent = on ? "Binance (backup)" : "Coinbase";
 }
 
 // ---------- Coinbase price history (cached) ----------
@@ -564,258 +564,157 @@ function buildOutlook(a, points, toPrice, span, coinName) {
   const last = a.ys.length - 1, y = a.ys[last], n = a.ys.length;
   const why = [];
   let score = 0;
-  const add = (pts, text) => { score += pts; why.push((pts > 0 ? "▲ " : pts < 0 ? "▼ " : "• ") + text); };
+  const F = (v) => fmtPrice(toPrice(v));
+  const add = (pts, text) => { score += pts; why.push([pts > 0 ? "up" : pts < 0 ? "down" : "flat", text]); };
 
-  if (a.trend === "up") add(2, "Higher highs and higher lows: the trend is up.");
-  else if (a.trend === "down") add(-2, "Lower highs and lower lows: the trend is down.");
-  else add(0, "No clear trend yet: price is moving in a range.");
+  if (a.trend === "up") add(2, "Trend up · higher highs and lows");
+  else if (a.trend === "down") add(-2, "Trend down · lower highs and lows");
+  else add(0, "No trend · moving in a range");
 
   const p = a.patterns.at(-1);
   if (p) {
     const neck = a.ys[p.mid], top = p.type === "top";
     const edge = top ? Math.max(a.ys[p.a], a.ys[p.b]) : Math.min(a.ys[p.a], a.ys[p.b]);
-    if (top && y > edge + a.rng * 0.06) add(1, `Old double top (M) failed: price rose back above ${fmtPrice(toPrice(edge))}.`);
-    else if (!top && y < edge - a.rng * 0.06) add(-1, `Old double bottom (W) failed: price fell below ${fmtPrice(toPrice(edge))}.`);
-    else if (top && y < neck) add(-2, `Double top (M) confirmed: price broke below ${fmtPrice(toPrice(neck))}.`);
-    else if (top) add(-1, `Double top (M) forming: a break below ${fmtPrice(toPrice(neck))} would confirm it.`);
-    else if (y > neck) add(2, `Double bottom (W) confirmed: price broke above ${fmtPrice(toPrice(neck))}.`);
-    else add(1, `Double bottom (W) forming: a break above ${fmtPrice(toPrice(neck))} would confirm it.`);
+    if (top && y > edge + a.rng * 0.06) add(1, `M top failed · back above ${F(edge)}`);
+    else if (!top && y < edge - a.rng * 0.06) add(-1, `W bottom failed · fell below ${F(edge)}`);
+    else if (top && y < neck) add(-2, `M top confirmed · broke ${F(neck)}`);
+    else if (top) add(-1, `M top forming · confirms below ${F(neck)}`);
+    else if (y > neck) add(2, `W bottom confirmed · broke ${F(neck)}`);
+    else add(1, `W bottom forming · confirms above ${F(neck)}`);
   }
-
   if (a.fast && a.slow && a.fast[last] != null && a.slow[last] != null) {
     const above = a.fast[last] > a.slow[last];
     const c = a.crosses.at(-1), fresh = c && last - c.i <= n * 0.2;
-    if (fresh) add(c.type === "bull" ? 1.5 : -1.5, `Fresh ${c.type === "bull" ? "bullish" : "bearish"} moving-average cross: momentum just turned ${c.type === "bull" ? "up" : "down"}.`);
-    else add(above ? 1 : -1, `Fast average is ${above ? "above" : "below"} the slow one: short-term momentum is ${above ? "up" : "down"}.`);
+    if (fresh) add(c.type === "bull" ? 1.5 : -1.5, `Fresh ${c.type === "bull" ? "bullish" : "bearish"} MA cross`);
+    else add(above ? 1 : -1, `Fast MA ${above ? "above" : "below"} slow MA`);
   }
-
   if (a.rsi != null) {
     const r = Math.round(a.rsi);
-    if (r >= 70) add(-1, `RSI ${r} is overbought: a pause or pullback is common from here.`);
-    else if (r <= 30) add(1, `RSI ${r} is oversold: a bounce is common from here.`);
+    if (r >= 70) add(-1, `RSI ${r} · overbought`);
+    else if (r <= 30) add(1, `RSI ${r} · oversold`);
   }
-
-  for (const d of a.divs) {
-    const bull = d.type === "bull";
-    add(bull ? 1.5 : -1.5, `${d.ind} ${bull ? "bullish" : "bearish"} divergence: price made a ${bull ? "lower low" : "higher high"} but ${d.ind} didn't, so the ${bull ? "selling" : "buying"} is losing strength.`);
-  }
+  for (const d of a.divs) add(d.type === "bull" ? 1.5 : -1.5, `${d.type === "bull" ? "Bullish" : "Bearish"} ${d.ind} divergence`);
   if (a.macd && a.macd.line[last] != null && a.macd.sig[last] != null) {
     const L = a.macd.line[last], S = a.macd.sig[last], H = a.macd.hist[last], Hp = a.macd.hist[last - 1];
-    const grow = H != null && Hp != null ? (Math.abs(H) > Math.abs(Hp) ? ", and the gap is growing" : ", but the gap is shrinking") : "";
-    add(L > S ? 1 : -1, `MACD is ${L > S ? "above" : "below"} its signal line${grow}: momentum is ${L > S ? "up" : "down"}.`);
+    const grow = H != null && Hp != null && Math.abs(H) > Math.abs(Hp);
+    add(L > S ? 1 : -1, `MACD ${L > S ? "above" : "below"} signal · ${grow ? "strengthening" : "fading"}`);
   }
   if (a.vol) {
-    if (a.vol.ratio >= 1.3) add(1, `More money traded on up moves than down moves (${a.vol.ratio.toFixed(1)}×): buyers are more active.`);
-    else if (a.vol.ratio <= 0.77) add(-1, `More money traded on down moves than up moves (${(1 / a.vol.ratio).toFixed(1)}×): sellers are more active.`);
+    if (a.vol.ratio >= 1.3) add(1, `Buy volume ${a.vol.ratio.toFixed(1)}× sell volume`);
+    else if (a.vol.ratio <= 0.77) add(-1, `Sell volume ${(1 / a.vol.ratio).toFixed(1)}× buy volume`);
   }
   if (a.bbInfo) {
-    if (a.bbInfo.pos === "above") add(-0.5, "Price is above the upper Bollinger Band: stretched, it often cools off.");
-    else if (a.bbInfo.pos === "below") add(0.5, "Price is below the lower Bollinger Band: stretched, it often snaps back.");
-    if (a.bbInfo.squeeze) why.push("• Bollinger squeeze: the bands are very narrow. A big move usually follows soon, in either direction.");
+    if (a.bbInfo.pos === "above") add(-0.5, "Above upper band · stretched");
+    else if (a.bbInfo.pos === "below") add(0.5, "Below lower band · stretched");
+    if (a.bbInfo.squeeze) why.push(["flat", "Bollinger squeeze · big move building"]);
   }
 
-  // nearest levels above and below: Fibonacci lines, swing highs/lows and S/R zones
+  // nearest levels: Fibonacci lines, swing highs/lows and S/R zones; a target must be a real move away
   const lv = [...a.fib.map((l) => l.y), ...a.piv.map((q) => a.ys[q.i]), ...a.zones.map((z) => z.mid), a.hi, a.lo];
-  // the level to hold is the closest one; a target has to be a real move away (8% of the chart's range)
   const near = a.rng * 0.015, far = a.rng * 0.08;
   const dn = (d) => lv.filter((v) => v < y - d).sort((m, k) => k - m)[0];
   const upL = (d) => lv.filter((v) => v > y + d).sort((m, k) => m - k)[0];
   let below = dn(near), above = upL(near);
   if (score >= 2.5) above = upL(far);
   else if (score <= -2.5) below = dn(far);
-  const F = (v) => fmtPrice(toPrice(v));
 
-  const when = horizon(span);
+  const when = horizon(span).replace(/^the /, "");
   let icon, cls, title, text;
   if (score >= 2.5) {
-    icon = "▲"; cls = "up"; title = `Leaning bullish for ${when}`;
-    text = above != null
-      ? `Signals point up. If ${coinName} holds above ${below != null ? F(below) : "its recent low"}, the next level traders expect is ${F(above)}.`
-      : `Signals point up and ${coinName} is at the top of this chart: a new high is in play${below != null ? `, with support at ${F(below)}` : ""}.`;
+    icon = "▲"; cls = "up"; title = `Bullish · ${when}`;
+    text = above != null ? `Hold ${below != null ? F(below) : "the recent low"} → target ${F(above)}` : `At the top of the chart · new high in play${below != null ? ` · support ${F(below)}` : ""}`;
   } else if (score <= -2.5) {
-    icon = "▼"; cls = "down"; title = `Leaning bearish for ${when}`;
-    text = below != null
-      ? `Signals point down. If ${coinName} stays below ${above != null ? F(above) : "its recent high"}, the next level traders expect is ${F(below)}.`
-      : `Signals point down and ${coinName} is at the bottom of this chart: a new low is in play${above != null ? `, with resistance at ${F(above)}` : ""}.`;
+    icon = "▼"; cls = "down"; title = `Bearish · ${when}`;
+    text = below != null ? `Below ${above != null ? F(above) : "the recent high"} → target ${F(below)}` : `At the bottom of the chart · new low in play${above != null ? ` · resistance ${F(above)}` : ""}`;
   } else {
-    icon = "↔"; cls = "flat"; title = `Mixed signals for ${when}`;
-    text = `No strong lean either way.${above != null ? ` A move above ${F(above)} would turn it bullish` : ""}${above != null && below != null ? ";" : ""}${below != null ? ` a drop below ${F(below)} would turn it bearish` : ""}.`;
+    icon = "↔"; cls = "flat"; title = `Mixed · ${when}`;
+    text = [above != null ? `Above ${F(above)} = bullish` : "", below != null ? `below ${F(below)} = bearish` : ""].filter(Boolean).join(" · ");
   }
-  return { icon, cls, title, text, why, outlook: true, t: points[last][0], score };
+  return { kind: "outlook", icon, cls, title, text, why, t: points[last][0], score };
 }
 
-// Plain-English hints for what was found. toPrice turns a chart value into a price.
-function buildHints(a, points, toPrice, span, coinName) {
-  const P = (i) => fmtPrice(points[i][2]);
-  const T = (i) => fmtTick(points[i][0], span);
-  const last = a.ys.length - 1, lastY = a.ys[last];
-  const hints = [];
-  if (tools.sig) hints.push(buildOutlook(a, points, toPrice, span, coinName));
-
-  if (tools.fib) {
-    const near = a.fib.filter((l) => l.r > 0 && l.r < 1)
-      .map((l) => ({ ...l, d: Math.abs(l.y - lastY) }))
-      .sort((x, y) => x.d - y.d)[0];
-    if (near && near.d <= a.rng * 0.04) {
-      hints.push({ icon: "φ", cls: "fib", t: points[last][0],
-        title: `At the ${+(near.r * 100).toFixed(1)}% Fibonacci level (${fmtPrice(toPrice(near.y))})`,
-        text: "Traders watch the 38.2%, 50% and 61.8% levels for a bounce or a break. A clean break often runs to the next level." });
-    } else {
-      hints.push({ icon: "φ", cls: "fib", title: "Fibonacci levels drawn",
-        text: `From the ${a.up ? "low to the high" : "high to the low"} on screen. The shaded 50–61.8% band is the "golden zone" many traders watch.` });
-    }
-  }
-
-  if (tools.sig) {
-    for (const p of a.patterns) {
-      const top = p.type === "top";
-      hints.push({ icon: top ? "M" : "W", cls: top ? "down" : "up", t: points[p.b][0],
-        title: top ? `Double top near ${P(p.b)}` : `Double bottom near ${P(p.b)}`,
-        text: top
-          ? `Price hit about the same high twice (${T(p.a)} and ${T(p.b)}) and fell back both times. That level is resistance. Traders see a turn down if price breaks below ${P(p.mid)}.`
-          : `Price hit about the same low twice (${T(p.a)} and ${T(p.b)}) and bounced both times. That level is support. Traders see a turn up if price breaks above ${P(p.mid)}.` });
-      const lvl = (a.ys[p.a] + a.ys[p.b]) / 2;
-      if (Math.abs(lastY - lvl) <= a.rng * 0.05) {
-        hints.push({ icon: "!", cls: top ? "down" : "up", t: points[last][0],
-          title: top ? "Testing resistance now" : "Testing support now",
-          text: `Price is back at the ${top ? "double-top high" : "double-bottom low"}. A third touch that holds makes the level stronger; a break through it is a strong move.` });
-      }
-    }
-    for (const c of a.crosses) {
-      const bull = c.type === "bull";
-      hints.push({ icon: "✕", cls: bull ? "up" : "down", t: points[c.i][0],
-        title: `${bull ? "Bullish" : "Bearish"} moving-average cross at ${T(c.i)}`,
-        text: `The fast average (9) crossed ${bull ? "above" : "below"} the slow average (21): short-term momentum turned ${bull ? "up" : "down"}.` });
-    }
-    for (const d of a.divs) {
-      const bull = d.type === "bull";
-      hints.push({ icon: "⇅", cls: bull ? "up" : "down", t: points[d.b][0],
-        title: `${bull ? "Bullish" : "Bearish"} ${d.ind} divergence (${T(d.a)} → ${T(d.b)})`,
-        text: bull
-          ? `Price made a lower low but ${d.ind} made a higher low. Sellers are running out of strength: a classic early sign of a turn up.`
-          : `Price made a higher high but ${d.ind} made a lower high. Buyers are running out of strength: a classic early sign of a turn down.` });
-    }
-    if (a.rsi != null) {
-      const r = Math.round(a.rsi);
-      hints.push(r >= 70
-        ? { icon: "RSI", cls: "down", title: `RSI ${r}: overbought`, text: "Price rose fast. Overbought moves often pause or pull back, but strong trends can stay overbought." }
-        : r <= 30
-          ? { icon: "RSI", cls: "up", title: `RSI ${r}: oversold`, text: "Price fell fast. Oversold moves often bounce, but weak trends can stay oversold." }
-          : { icon: "RSI", cls: "flat", title: `RSI ${r}: neutral`, text: "Momentum is neither stretched up (70+) nor down (30−)." });
-    }
-  }
-  if (tools.sr) {
-    const y0 = lastY;
-    const sup = a.zones.filter((z) => z.mid < y0).sort((p, q) => q.mid - p.mid)[0];
-    const res = a.zones.filter((z) => z.mid >= y0).sort((p, q) => p.mid - q.mid)[0];
-    if (sup) hints.push({ icon: "S", cls: "up", t: points[sup.last][0], title: `Support zone ${fmtPrice(toPrice(sup.lo))} – ${fmtPrice(toPrice(sup.hi))}`,
-      text: `Price turned up or down here ${sup.touches} times. Buyers tend to step in at this area; a close below it is a warning sign.` });
-    if (res) hints.push({ icon: "R", cls: "down", t: points[res.last][0], title: `Resistance zone ${fmtPrice(toPrice(res.lo))} – ${fmtPrice(toPrice(res.hi))}`,
-      text: `Price turned here ${res.touches} times. Sellers tend to show up at this area; a strong close above it often starts a new leg up.` });
-    if (!sup && !res) hints.push({ icon: "≡", cls: "flat", title: "No S/R zones yet", text: "No price area has turned the market at least twice on this view. Try a longer time frame." });
-  }
-  if (tools.vol && a.vol) {
-    const x = a.vol.recentX, r = a.vol.ratio;
-    hints.push({ icon: "▮", cls: r >= 1.3 ? "up" : r <= 0.77 ? "down" : "flat",
-      title: `Volume ${x >= 1.5 ? "is high" : x <= 0.6 ? "is low" : "is normal"} (${x.toFixed(1)}× average)`,
-      text: `${r >= 1.3 ? `Up moves had ${r.toFixed(1)}× the money of down moves: buyers are in charge.` : r <= 0.77 ? `Down moves had ${(1 / r).toFixed(1)}× the money of up moves: sellers are in charge.` : "Money on up and down moves is about even."} ${x >= 1.5 ? "High volume means the current move has real conviction." : x <= 0.6 ? "Low volume moves often fade or reverse." : ""}`.trim() });
-  }
-  if (tools.bb && a.bbInfo) {
-    const b = a.bbInfo;
-    const where = { above: "above the upper band (stretched up)", below: "below the lower band (stretched down)", upper: "in the upper half of the bands", lower: "in the lower half of the bands" }[b.pos];
-    hints.push({ icon: "◌", cls: b.pos === "above" ? "down" : b.pos === "below" ? "up" : "flat",
-      title: b.squeeze ? "Bollinger squeeze: big move coming?" : `Price is ${where}`,
-      text: b.squeeze
-        ? `The bands are the narrowest on this chart. Quiet periods like this usually end with a sharp move. Watch which band breaks first. Price is ${where}.`
-        : `Price spends about 95% of the time inside the bands. ${b.wide ? "The bands are very wide: a big move is already happening." : "Band width is normal."}` });
-  }
-  if (tools.macd && a.macd) {
-    const i = a.ys.length - 1, L = a.macd.line[i], S = a.macd.sig[i], H = a.macd.hist[i], Hp = a.macd.hist[i - 1];
-    if (L != null && S != null) {
-      const upM = L > S, grow = H != null && Hp != null && Math.abs(H) > Math.abs(Hp);
-      hints.push({ icon: "∿", cls: upM ? "up" : "down", title: `MACD ${upM ? "above" : "below"} signal, ${grow ? "strengthening" : "fading"}`,
-        text: `${upM ? "Upward" : "Downward"} momentum ${grow ? "is building: the bars are getting bigger." : "is slowing: the bars are shrinking, which often comes before a cross the other way."} ${L > 0 ? "MACD is above zero (bigger picture leaning up)." : "MACD is below zero (bigger picture leaning down)."}` });
-    }
-  }
-  return hints;
+// Short date for readings: time only within a day, date (+ time) within a year, date + year beyond
+function shortWhen(t, span, daily) {
+  const d = new Date(t), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (span <= 86_400) return time;
+  const day = d.toLocaleDateString([], { month: "short", day: "numeric", ...(span > 366 * 86_400 ? { year: "numeric" } : {}) });
+  return daily || span > 31 * 86_400 ? day : `${day}, ${time}`;
 }
 
-// ---------- "Reading this chart": plain-English walk-through of the chart and the tools that are on ----------
-const GRAN_TEXT = { 0: "a single trade", 60: "1 minute", 300: "5 minutes", 3600: "1 hour", 21600: "6 hours", 86400: "1 day" };
-function buildExplain(c, a, fs, toPrice) {
+// The readings: numbers only, one row per thing on (or under) the chart
+function buildReading(c, a, fs, toPrice) {
   const inView = fs.points.filter((p) => p[0] >= c.geom.t0 && p[0] <= c.geom.t1);
   const pts = inView.length >= 2 ? inView : fs.points;
-  const when = (t) => fmtFull(t, c.daily ? Infinity : c.viewSpan);
+  const when = (t) => shortWhen(t, c.viewSpan, c.daily);
   const F = (v) => fmtPrice(toPrice(v));
-  const lines = [];
-  let text;
-  const frame = c.view ? `Zoomed in on ${when(c.geom.t0)} – ${when(c.geom.t1)}.` : `${c.rangeLabel || "This"} chart.`;
-  const each = c.gran == null ? "" : c.gran === 0 ? " Each point is a single trade." : ` Each point is ${GRAN_TEXT[c.gran]} of trading (${pts.length} points).`;
+  const chg = (v) => { const t = trend(v); return `<span class="${t.cls}">${t.arrow} ${fmtPct(v)}</span>`; };
+  const rows = [];
+  const y = a.ys.at(-1), i = a.ys.length - 1;
 
   if (c.kind === "price") {
     const f = pts[0], l = pts.at(-1);
     const hiP = pts.reduce((m, p) => (p[2] > m[2] ? p : m)), loP = pts.reduce((m, p) => (p[2] < m[2] ? p : m));
-    const pct = ((l[2] - f[2]) / f[2]) * 100;
-    text = `${frame}${each} ${fs.name} went from ${fmtPrice(f[2])} to ${fmtPrice(l[2])} (${fmtPct(pct)}). ` +
-      `High ${fmtPrice(hiP[2])} (${when(hiP[0])}), low ${fmtPrice(loP[2])} (${when(loP[0])}).`;
+    rows.push(["Move", `${fmtPrice(f[2])} → ${fmtPrice(l[2])} ${chg(((l[2] - f[2]) / f[2]) * 100)}`]);
+    rows.push(["High", `${fmtPrice(hiP[2])} · ${when(hiP[0])}`]);
+    rows.push(["Low", `${fmtPrice(loP[2])} · ${when(loP[0])}`]);
     if (c.gran) {
       let big = null;
-      for (let i = 1; i < pts.length; i++) {
-        const ch = ((pts[i][2] - pts[i - 1][2]) / pts[i - 1][2]) * 100;
-        if (!big || Math.abs(ch) > Math.abs(big.ch)) big = { ch, t: pts[i][0] };
+      for (let k = 1; k < pts.length; k++) {
+        const ch = ((pts[k][2] - pts[k - 1][2]) / pts[k - 1][2]) * 100;
+        if (!big || Math.abs(ch) > Math.abs(big.ch)) big = { ch, t: pts[k][0] };
       }
-      if (big) text += ` Biggest single move: ${fmtPct(big.ch)} (${when(big.t)}).`;
+      if (big) rows.push(["Biggest move", `${chg(big.ch)} · ${when(big.t)}`]);
     }
   } else {
-    const rows = c.vis.map((s) => {
+    c.vis.map((s) => {
       const q = s.points.filter((p) => p[0] >= c.geom.t0 && p[0] <= c.geom.t1);
       const r = q.length >= 2 ? q : s.points;
-      return { name: s.name, pct: r.at(-1)[1] - r[0][1] };
-    }).sort((p, q) => q.pct - p.pct);
-    text = `${frame}${each} Each line is how much a coin went up or down from the left edge, so coins with different prices can share one chart. ` +
-      (rows.length > 1
-        ? `Best: ${rows[0].name} ${fmtPct(rows[0].pct)}. Worst: ${rows.at(-1).name} ${fmtPct(rows.at(-1).pct)}. Gap between them: ${Math.abs(rows[0].pct - rows.at(-1).pct).toFixed(1)} points.`
-        : `${rows[0].name}: ${fmtPct(rows[0].pct)}.`) +
-      ` The tools below are drawn on ${fs.name} (your main coin when it's in the chart).`;
-  }
-
-  const y = a.ys.at(-1);
-  if (tools.fib) {
-    const r = a.up ? (a.hi - y) / a.rng : (y - a.lo) / a.rng;
-    const above = a.fib.filter((l) => l.y > y).sort((p, q) => p.y - q.y)[0], below = a.fib.filter((l) => l.y <= y).sort((p, q) => q.y - p.y)[0];
-    lines.push(`φ Fibonacci: dotted lines split the ${a.up ? "rise" : "drop"} from ${F(a.up ? a.lo : a.hi)} to ${F(a.up ? a.hi : a.lo)}. ` +
-      `Price has ${a.up ? "given back" : "won back"} ${Math.round(r * 100)}% of it${above && below ? `, sitting between the ${+(below.r * 100).toFixed(1)}% (${F(below.y)}) and ${+(above.r * 100).toFixed(1)}% (${F(above.y)}) lines` : ""}. The gold band (50–61.8%) is where pullbacks often stop.`);
+      return { name: s.name, color: s.color, pct: r.at(-1)[1] - r[0][1] };
+    }).sort((p, q) => q.pct - p.pct)
+      .forEach((r) => rows.push([`<span class="dot" style="background:${r.color}"></span>${escapeHtml(r.name)}`, chg(r.pct)]));
   }
   if (tools.sig) {
-    const fa = a.fast && a.fast.at(-1) != null ? (a.fast.at(-1) > a.slow.at(-1) ? "the fast average is above the slow one (short-term up)" : "the fast average is below the slow one (short-term down)") : "too few points for averages";
-    lines.push(`▲▼ Signals: red ▼ / green ▲ mark ${a.piv.length} swing highs and lows; blue and purple lines are the 9- and 21-point averages: ${fa}. ` +
-      `${a.patterns.length ? `M/W marks a double top/bottom (${a.patterns.length}).` : "No double top or bottom right now."}${a.divs.length ? ` Dashed lines mark ${a.divs.length} RSI/MACD divergence${a.divs.length > 1 ? "s" : ""}.` : ""}`);
+    rows.push(["Trend", a.trend === "up" ? '<span class="up">Up</span>' : a.trend === "down" ? '<span class="down">Down</span>' : "Range"]);
+    if (a.rsi != null) { const r = Math.round(a.rsi); rows.push(["RSI", `${r} · ${r >= 70 ? '<span class="down">overbought</span>' : r <= 30 ? '<span class="up">oversold</span>' : "neutral"}`]); }
   }
-  if (tools.vol && c.kind === "price") {
-    lines.push(a.vol
-      ? `▮ Volume: bars along the bottom are dollars traded per point (green = price closed up, red = down). Latest volume is ${a.vol.recentX.toFixed(1)}× normal; ${a.vol.ratio >= 1.3 ? "buyers" : a.vol.ratio <= 0.77 ? "sellers" : "neither side"} ${a.vol.ratio >= 1.3 || a.vol.ratio <= 0.77 ? "are doing more of the trading" : "is clearly in charge"}.`
-      : "▮ Volume: not available for this view.");
+  if (tools.fib) {
+    const ab = a.fib.filter((l) => l.y > y).sort((p, q) => p.y - q.y)[0], be = a.fib.filter((l) => l.y <= y).sort((p, q) => q.y - p.y)[0];
+    const pc = (l) => `${+(l.r * 100).toFixed(1)}%`;
+    rows.push(["Fibonacci", ab && be ? `${pc(be)} ${F(be.y)} – ${pc(ab)} ${F(ab.y)}` : `at ${F(y)}`]);
+  }
+  if (tools.vol && c.kind === "price" && a.vol) {
+    const r = a.vol.ratio;
+    rows.push(["Volume", `${a.vol.recentX.toFixed(1)}× avg · ${r >= 1.3 ? `<span class="up">buyers ${r.toFixed(1)}×</span>` : r <= 0.77 ? `<span class="down">sellers ${(1 / r).toFixed(1)}×</span>` : "even"}`]);
   }
   if (tools.sr) {
     const sup = a.zones.filter((z) => z.mid < y).sort((p, q) => q.mid - p.mid)[0], res = a.zones.filter((z) => z.mid >= y).sort((p, q) => p.mid - q.mid)[0];
-    lines.push(`≡ S/R zones: shaded bands where price turned at least twice (green = support below price, red = resistance above). ` +
-      (a.zones.length ? `${sup ? `Nearest support ${F(sup.mid)} (${sup.touches}×). ` : "No support zone below. "}${res ? `Nearest resistance ${F(res.mid)} (${res.touches}×).` : "No resistance zone above."}` : "None on this view yet."));
+    rows.push(["Support", sup ? `<span class="up">${F(sup.mid)}</span> · ${sup.touches}×` : "—"]);
+    rows.push(["Resistance", res ? `<span class="down">${F(res.mid)}</span> · ${res.touches}×` : "—"]);
   }
-  if (tools.bb) {
+  if (tools.bb && a.bbInfo) {
     const b = a.bbInfo;
-    lines.push(b
-      ? `◌ Bands: price stays inside these about 95% of the time. Now ${({ above: "above the top band (stretched up)", below: "below the bottom band (stretched down)", upper: "in the upper half", lower: "in the lower half" })[b.pos]}; the bands are ${b.squeeze ? "squeezed tight, so a big move is likely soon" : b.wide ? "very wide, so a big move is already under way" : "a normal width"}.`
-      : "◌ Bands: need at least 30 points. Pick a longer time frame.");
+    rows.push(["Bands", `${{ above: '<span class="down">above top</span>', below: '<span class="up">below bottom</span>', upper: "upper half", lower: "lower half" }[b.pos]} · ${b.squeeze ? "<b>squeeze</b>" : b.wide ? "wide" : "normal"}`]);
   }
-  if (tools.macd) {
-    const i = a.ys.length - 1, m = a.macd;
-    lines.push(m && m.line[i] != null && m.sig[i] != null
-      ? `∿ MACD${c.kind === "price" ? " (panel under the chart)" : ""}: blue = momentum, orange = its signal line, bars = the gap. Now ${m.line[i] > m.sig[i] ? "above" : "below"} the signal with ${Math.abs(m.hist[i]) > Math.abs(m.hist[i - 1] ?? 0) ? "growing" : "shrinking"} bars: momentum ${m.line[i] > m.sig[i] ? "up" : "down"}, ${Math.abs(m.hist[i]) > Math.abs(m.hist[i - 1] ?? 0) ? "getting stronger" : "fading"}.`
-      : "∿ MACD: needs at least 40 points. Pick a longer time frame.");
+  if (tools.macd && a.macd && a.macd.line[i] != null && a.macd.sig[i] != null) {
+    const m = a.macd, upM = m.line[i] > m.sig[i], grow = Math.abs(m.hist[i]) > Math.abs(m.hist[i - 1] ?? 0);
+    rows.push(["MACD", `<span class="${upM ? "up" : "down"}">${upM ? "▲ above" : "▼ below"} signal</span> · ${grow ? "strengthening" : "fading"}`]);
   }
-  const off = TOOL_LIST.filter(([k]) => !tools[k] && !(k === "vol" && c.kind === "pct")).map(([, l]) => l.replace(/^\S+ /, ""));
-  if (off.length) lines.push(`Off: ${off.join(", ")}. Tap them above the chart to add them.`);
-  return { icon: "?", cls: "info", title: "Reading this chart", text, why: lines, explain: true };
+  return { kind: "reading", rows };
+}
+
+// Things found on the chart, each tappable to show where it happened
+function buildEvents(a, points, toPrice, span, daily) {
+  const T = (k) => shortWhen(points[k][0], span, daily);
+  const ev = [];
+  if (tools.sig) {
+    for (const p of a.patterns) {
+      const top = p.type === "top";
+      ev.push({ cls: top ? "down" : "up", t: points[p.b][0], text: `${top ? "M double top" : "W double bottom"} ${fmtPrice(toPrice((a.ys[p.a] + a.ys[p.b]) / 2))}`, when: T(p.b) });
+    }
+    for (const d of a.divs) ev.push({ cls: d.type === "bull" ? "up" : "down", t: points[d.b][0], text: `${d.type === "bull" ? "Bullish" : "Bearish"} ${d.ind} divergence`, when: T(d.b) });
+    for (const c of a.crosses) ev.push({ cls: c.type === "bull" ? "up" : "down", t: points[c.i][0], text: `${c.type === "bull" ? "Bullish" : "Bearish"} MA cross`, when: T(c.i) });
+  }
+  return ev.length ? { kind: "events", ev: ev.sort((p, q) => q.t - p.t) } : null;
 }
 
 // ---------- chart component (used by every chart) ----------
@@ -1185,8 +1084,7 @@ class Chart {
         const P = (arr) => arr.map((v, i) => (v == null ? "" : `${arr[i - 1] == null ? "M" : "L"}${X(i).toFixed(1)},${my(v).toFixed(1)}`)).join("");
         out += `<path d="${P(m.line)}" class="macd-line"/><path d="${P(m.sig)}" class="macd-sig"/>`;
       }
-      if (tools.fib || tools.sig || tools.sr || tools.vol || tools.bb || tools.macd) hints = buildHints(a, fs.points, toPrice, viewSpan, fs.name);
-      hints.unshift(buildExplain(this, a, fs, toPrice));
+      hints = [buildOutlook(a, fs.points, toPrice, viewSpan, fs.name), buildReading(this, a, fs, toPrice), buildEvents(a, fs.points, toPrice, viewSpan, this.daily)].filter(Boolean);
     }
     out += `</g>`;
     if (panelH) out += `<text x="${padL + 4}" y="${bot + 16}" class="fib-label">MACD 12·26·9</text>`;
@@ -1254,12 +1152,20 @@ class Chart {
         .map(([k, label]) => `<button data-tool="${k}" class="tool ${tools[k] ? "on" : ""}" aria-pressed="${tools[k]}">${label}</button>`).join("") +
       (fs && this.kind === "pct" ? `<span class="tools-for">on ${escapeHtml(fs.name)}</span>` : "");
     if (!hints.length) { this.hintsEl.innerHTML = ""; return; }
-    this.hintsEl.innerHTML = hints.map((h) =>
-      `<div class="hint ${h.t ? "tap" : ""} ${h.outlook ? "outlook " + h.cls : ""} ${h.explain ? "explain" : ""}" ${h.t ? `data-t="${h.t}" role="button" tabindex="0"` : ""}>
-        <span class="hint-icon ${h.cls}">${h.icon}</span>
-        <div><b>${escapeHtml(h.title)}</b><p>${escapeHtml(h.text)}</p>${h.why ? `<ul>${h.why.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}</div>
-      </div>`).join("") +
-      `<p class="hint-note">Classic chart-reading signals, the same ones taught for stocks. They show what traders watch, not what will happen. Not financial advice.</p>`;
+    this.hintsEl.innerHTML = hints.map((h) => {
+      if (h.kind === "outlook") {
+        return `<div class="hint outlook ${h.cls} tap" data-t="${h.t}" role="button" tabindex="0">
+          <span class="hint-icon ${h.cls}">${h.icon}</span>
+          <div><b>${escapeHtml(h.title)}</b>${h.text ? `<p>${escapeHtml(h.text)}</p>` : ""}
+          <ul>${h.why.map(([c, w]) => `<li><span class="${c}">${c === "up" ? "▲" : c === "down" ? "▼" : "•"}</span> ${escapeHtml(w)}</li>`).join("")}</ul></div>
+        </div>`;
+      }
+      if (h.kind === "reading") {
+        return `<div class="reading">${h.rows.map(([k, v]) => `<div class="r-row"><span>${k}</span><b>${v}</b></div>`).join("")}</div>`;
+      }
+      return `<div class="events">${h.ev.map((e) =>
+        `<button class="ev" data-t="${e.t}"><span class="${e.cls}">${e.cls === "up" ? "▲" : "▼"}</span> ${escapeHtml(e.text)}<small>${escapeHtml(e.when)}</small></button>`).join("")}</div>`;
+    }).join("") + `<p class="hint-note">Not financial advice.</p>`;
   }
 
   renderNote() {
@@ -1463,51 +1369,41 @@ async function loadMarketRead() {
 function renderMarketRead(name, frames, corr, btc24, fng) {
   const dir = (list) => {
     const sc = list.filter((f) => f.score != null).map((f) => f.score);
-    if (!sc.length) return 0;
     const up = sc.filter((v) => v >= 2.5).length, dn = sc.filter((v) => v <= -2.5).length;
     return up > dn ? 1 : dn > up ? -1 : 0;
   };
   const short = dir(frames.slice(0, 3)), long = dir(frames.slice(3));
-  const sum =
-    short === 1 && long === 1 ? "Short and long time frames both lean up. When they agree like this, the signal is at its strongest."
-    : short === -1 && long === -1 ? "Short and long time frames both lean down. When they agree like this, the signal is at its strongest."
-    : short === 1 && long === -1 ? "Short-term bounce inside a longer downtrend. Rallies like this often stall at resistance."
-    : short === -1 && long === 1 ? "Short-term dip inside a longer uptrend. Dips like this have often been bought."
-    : short === 1 ? "Short time frames lean up; the longer ones have no clear direction."
-    : short === -1 ? "Short time frames lean down; the longer ones have no clear direction."
-    : long === 1 ? "Longer time frames lean up; short-term is undecided."
-    : long === -1 ? "Longer time frames lean down; short-term is undecided."
-    : "Time frames disagree or are flat: no clear edge right now.";
+  const word = (d) => (d === 1 ? '<span class="up">up</span>' : d === -1 ? '<span class="down">down</span>' : "mixed");
+  const verdict =
+    short === 1 && long === 1 ? '<span class="up">all agree up</span>'
+    : short === -1 && long === -1 ? '<span class="down">all agree down</span>'
+    : short === 1 && long === -1 ? "bounce in a downtrend"
+    : short === -1 && long === 1 ? "dip in an uptrend"
+    : "";
   const chips = frames.map((f) => {
     const arrow = f.cls === "up" ? "▲" : f.cls === "down" ? "▼" : f.cls === "flat" ? "↔" : "…";
     return `<button class="mtf-chip ${f.cls || ""}" data-range="${f.key}"><span>${f.label}</span>${arrow}</button>`;
   }).join("");
-
-  let corrHtml = "";
+  const rows = [`<div class="r-row"><span>Short / long</span><b>${word(short)} / ${word(long)}${verdict ? ` · ${verdict}` : ""}</b></div>`];
   if (corr != null) {
-    const strength = corr >= 0.7 ? "strongly" : corr >= 0.4 ? "somewhat" : "barely";
-    const bt = btc24 != null ? trend(btc24) : null;
-    corrHtml = `<div class="read-row"><b>Link to Bitcoin</b><p>Over the last 30 days ${escapeHtml(name)} moved <b>${strength}</b> with Bitcoin
-      (correlation ${corr.toFixed(2)}, where 1 = moves in lockstep, 0 = no link).
-      ${bt ? `Bitcoin is <span class="${bt.cls}">${bt.arrow} ${fmtPct(btc24)}</span> in 24h.` : ""}
-      ${corr >= 0.7 ? `When Bitcoin moves big, ${escapeHtml(name)} usually follows.` : corr < 0.4 ? `${escapeHtml(name)} is moving on its own news more than with Bitcoin.` : ""}</p></div>`;
+    const strength = corr >= 0.7 ? "strong" : corr >= 0.4 ? "medium" : "weak";
+    rows.push(`<div class="r-row"><span>Link to BTC (30D)</span><b>${strength} · ${corr.toFixed(2)}</b></div>`);
+  }
+  if (btc24 != null) {
+    const t = trend(btc24);
+    rows.push(`<div class="r-row"><span>Bitcoin 24h</span><b class="${t.cls}">${t.arrow} ${fmtPct(btc24)}</b></div>`);
   }
   let fngHtml = "";
   if (fng && fng.length) {
     const v = +fng[0].value, cls = v <= 25 ? "down" : v >= 75 ? "up" : "flat";
-    const ago = (k) => (fng[k] ? `${fng[k].value}` : "--");
-    fngHtml = `<div class="read-row"><b>Fear &amp; Greed (whole crypto market)</b>
-      <div class="fng"><div class="fng-bar"><span style="left:${v}%"></span></div><b class="${cls}">${v} · ${escapeHtml(fng[0].value_classification)}</b></div>
-      <p>Yesterday ${ago(1)} · a week ago ${ago(7)}. A 0–100 mood score built from volatility, momentum, social media and Bitcoin's share.
-      ${v <= 25 ? "Extreme fear has often been near buying chances: people sell in panic." : v >= 75 ? "Extreme greed has often been near tops: people buy in excitement." : "Neither extreme right now."}</p></div>`;
+    fngHtml = `<div class="read-row"><div class="r-row"><span>Fear &amp; Greed</span><b class="${cls}">${v} · ${escapeHtml(fng[0].value_classification)}</b></div>
+      <div class="fng-bar"><span style="left:${v}%"></span></div>
+      <div class="r-row small"><span>Yesterday ${fng[1]?.value ?? "--"} · week ago ${fng[7]?.value ?? "--"}</span></div></div>`;
   }
-  $("market-read").innerHTML = `
-    <div class="read-row"><b>All time frames for ${escapeHtml(name)}</b>
-      <div class="mtf">${chips}</div><p>${sum} Tap one to open that chart.</p></div>
-    ${corrHtml}${fngHtml}`;
-  $("market-read").querySelectorAll(".mtf-chip").forEach((b) =>
-    b.addEventListener("click", () => {
-      document.querySelector(`#price-range .range-btn[data-range="${b.dataset.range}"]`)?.click();
+  $("market-read").innerHTML = `<div class="read-row"><div class="mtf">${chips}</div>${rows.join("")}</div>${fngHtml}`;
+  $("market-read").querySelectorAll(".mtf-chip").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      document.querySelector(`#price-range .range-btn[data-range="${btn.dataset.range}"]`)?.click();
       $("price-card").scrollIntoView({ behavior: "smooth", block: "start" });
     }));
 }
@@ -1674,17 +1570,13 @@ function renderMood(items) {
   const total = items.length, pp = Math.round((c.pos / total) * 100), np = Math.round((c.neg / total) * 100);
   const tone = c.pos > c.neg * 1.5 ? "mostly positive" : c.neg > c.pos * 1.5 ? "mostly negative" : "mixed";
   const fx = (v) => { const t = trend(v); return `<span class="${t.cls}">${t.arrow} ${fmtPct(v)}</span>`; };
-  let lead = "";
-  if (ap != null && an != null) {
-    lead = ap > an + 0.5 ? `So far, good headlines have been followed by better moves than bad ones: news mood is <b>leading</b> ${escapeHtml(name)}'s price.`
-      : `Good and bad headlines were followed by similar moves: the news isn't clearly driving ${escapeHtml(name)}'s price right now.`;
-  }
-  el.innerHTML = `<b>News mood (${NEWS_DAYS} days): ${tone}</b>
+  const lead = ap != null && an != null ? (ap > an + 0.5 ? '<span class="up">news leading price</span>' : "news not driving price") : "";
+  el.innerHTML = `<div class="r-row"><span>News mood (${NEWS_DAYS}D)</span><b>${tone}</b></div>
     <div class="mood-bar"><span class="pos" style="width:${pp}%"></span><span class="neu" style="width:${100 - pp - np}%"></span><span class="neg" style="width:${np}%"></span></div>
-    <p>${c.pos} positive · ${c.neu} neutral · ${c.neg} negative.
-    ${ap != null ? `In the 24h after a positive story ${escapeHtml(name)} moved ${fx(ap)} on average` : ""}${ap != null && an != null ? "; " : ""}${an != null ? `after a negative one ${fx(an)}` : ""}${ap != null || an != null ? "." : ""}
-    ${lead}</p>
-    <p class="meta">Mood is read from headline words like "surge" or "lawsuit": a rough guide, not a judgement of the story.</p>`;
+    <div class="r-row"><span><span class="up">${c.pos} positive</span> · ${c.neu} neutral · <span class="down">${c.neg} negative</span></span></div>
+    ${ap != null ? `<div class="r-row"><span>24h after positive</span><b>${fx(ap)}</b></div>` : ""}
+    ${an != null ? `<div class="r-row"><span>24h after negative</span><b>${fx(an)}</b></div>` : ""}
+    ${lead ? `<div class="r-row"><span>Verdict</span><b>${lead}</b></div>` : ""}`;
 }
 
 function renderNews() {
@@ -1866,7 +1758,6 @@ function renderMainPicker() {
   );
   const name = coinInfo(coin).name;
   $("coin-label").textContent = `${coin} / USD`;
-  $("news-coin").textContent = name;
   document.title = `${name} · Crypto Tracker`;
 }
 

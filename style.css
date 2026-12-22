@@ -536,3 +536,21 @@ body.no-scroll { overflow: hidden; }
 .source-note { margin: 0 0 10px; padding: 8px 12px; border-radius: 10px; font-size: 0.82rem;
   background: rgba(212, 167, 44, 0.12); border: 1px solid #d4a72c; color: #e3b341; }
 .source-note[hidden] { display: none; }
+
+/* ---- readings: label left, value right ---- */
+.reading, .events { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 6px 12px; margin-top: 8px; }
+.r-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 5px 0; font-size: 0.85rem; }
+.reading .r-row + .r-row, .read-row .r-row + .r-row { border-top: 1px solid rgba(48, 54, 61, 0.6); }
+.r-row > span { color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.r-row > b { font-weight: 600; text-align: right; }
+.r-row.small { font-size: 0.75rem; padding-top: 2px; }
+.r-row .up, .events .up { color: var(--up); }
+.r-row .down, .events .down { color: var(--down); }
+.ev { display: flex; align-items: center; gap: 6px; width: 100%; padding: 7px 0; background: none; border: 0; color: var(--text);
+  font: inherit; font-size: 0.85rem; text-align: left; cursor: pointer; }
+.ev + .ev { border-top: 1px solid rgba(48, 54, 61, 0.6); }
+.ev small { margin-left: auto; color: var(--muted); }
+.hint.outlook li .up { color: var(--up); }
+.hint.outlook li .down { color: var(--down); }
+.hint-note { font-size: 0.72rem; }
+.fng-bar { margin: 4px 0 2px; }

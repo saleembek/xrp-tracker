@@ -2,9 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1117">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Crypto">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
   <title>Crypto Tracker</title>
-  <link rel="stylesheet" href="style.css?v=202612211823">
+  <link rel="stylesheet" href="style.css?v=202612221402">
 </head>
 <body>
   <header>
@@ -21,7 +29,7 @@
   <main>
     <!-- PRICE TAB -->
     <section id="price" class="panel active" role="tabpanel">
-      <p id="source-note" class="source-note" hidden>⚠ Coinbase is down right now, so prices and charts are coming from Binance. The app switches back by itself.</p>
+      <p id="source-note" class="source-note" hidden>⚠ Coinbase down · showing Binance prices</p>
       <div class="price-card">
         <div class="label"><span id="coin-label">XRP / USD</span> <span id="live" class="live off">● connecting…</span></div>
         <div id="price-now" class="price">--</div>
@@ -37,15 +45,11 @@
 
       <div id="stats" class="stats"></div>
 
-      <p class="meta">Prices from <span id="source">Coinbase</span>: live price on every trade, short charts (1m to 4H) move with every trade. Last update <span id="updated">--</span></p>
+      <p class="meta"><span id="source">Coinbase</span> · updated <span id="updated">--</span></p>
     </section>
 
     <!-- NEWS TAB -->
     <section id="news" class="panel" role="tabpanel">
-      <p class="note">
-        Tap a story to read it. ▲/▼ = how much <span id="news-coin">XRP</span> moved <b>since it was published</b>,
-        not proof the story caused it.
-      </p>
       <p id="news-count" class="meta"></p>
       <div id="news-mood" class="mood-card"></div>
       <div id="news-list" class="news-list">Loading news…</div>
@@ -53,7 +57,6 @@
 
     <!-- COMPARE TAB -->
     <section id="compare" class="panel" role="tabpanel">
-      <p class="meta">Tap coins to add or remove them. Lines show % change from the start of the range, so coins with very different prices can share one chart.</p>
       <div id="coin-picker" class="coin-picker"></div>
 
       <div class="chart-card" id="compare-card">
@@ -64,6 +67,6 @@
     </section>
   </main>
 
-  <script src="app.js?v=202612211823"></script>
+  <script src="app.js?v=202612221402"></script>
 </body>
 </html>
